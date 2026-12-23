@@ -253,7 +253,7 @@
 	.temps {
 		grid-area: temps;
 		display: grid;
-		grid-template-columns: 2.6rem clamp(64px, 20vw, 110px) 2.6rem;
+		grid-template-columns: 2.6rem clamp(56px, 20cqi, 150px) 2.6rem;
 		align-items: center;
 		font-weight: 650;
 	}
@@ -288,12 +288,21 @@
 		transform: rotate(180deg);
 	}
 
-	@media (min-width: 640px) {
+	/* Depende del hueco y no de la pantalla: en escritorio la lista ocupa solo una columna. */
+	section {
+		container-type: inline-size;
+	}
+
+	@container (min-width: 620px) {
 		summary,
 		.plain {
-			grid-template-columns: 8.5rem minmax(0, 1fr) auto minmax(13rem, 16rem) 20px;
+			grid-template-columns: 6.5rem minmax(0, 1fr) auto minmax(9.5rem, 15rem) 20px;
 			grid-template-areas: 'name sky facts temps chevron';
-			gap: 1rem;
+			gap: 0.9rem;
+		}
+
+		.name > * {
+			display: block;
 		}
 
 		.sky {
@@ -307,7 +316,8 @@
 
 		.facts {
 			display: grid;
-			grid-template-columns: 4rem 5.2rem 3rem;
+			grid-template-columns: 3.8rem 5.2rem 2.8rem;
+			gap: 0.5rem;
 		}
 
 		.temps {

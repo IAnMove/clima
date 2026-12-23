@@ -1,5 +1,6 @@
 import type { MunicipalityLink } from '$lib/domain/municipality';
 import type { WeatherReport } from '$lib/domain/weather';
+import { landscapeOf, type Landscape } from '$lib/geo/landscape';
 import {
 	communityOfProvince,
 	communityPath,
@@ -30,6 +31,8 @@ export interface CityView {
 	community: { name: string; path: string };
 	altitudeM: number | null;
 	population: number | null;
+	/** Tipo de paisaje de la escena minimalista. */
+	landscape: Landscape;
 	latitude: number | null;
 	longitude: number | null;
 	crumbs: Crumb[];
@@ -83,6 +86,7 @@ export function buildCityView(
 		community: { name: community.name, path: communityPath(community) },
 		altitudeM: municipality.altitudeM,
 		population: municipality.population,
+		landscape: landscapeOf(municipality),
 		latitude: municipality.latitude,
 		longitude: municipality.longitude,
 		crumbs,

@@ -20,6 +20,10 @@
 	const today = $derived(
 		city?.report?.daily.find((day) => day.isoDate === city.today) ?? null
 	);
+	const summary = $derived.by(() => {
+		const text = city?.summary;
+		return text && (text.today || text.tomorrow || text.week) ? text : null;
+	});
 
 	const visitedCode = $derived(city?.code);
 	$effect(() => {
@@ -50,93 +54,105 @@
 </script>
 
 {#if city}
-	<CityHero view={city} />
+	<CityHero view={city} photo={data.photo} photoPending={data.photoPending} />
 
 	<div class="wrap stack">
 		{#if city.highlights.length}
 			<HighlightList highlights={city.highlights} />
 		{/if}
 
-		{#if city.report}
-			<MetricGrid report={city.report} {today} />
-
-			{#if city.report.hourly.length}
-				<HourlyForecast hourly={city.report.hourly} today={city.today} />
-			{:else}
-				<p class="muted">
-					AEMET no ha publicado la previsión por horas de {city.name}. La diaria sí está disponible.
-				</p>
-			{/if}
-
-			{#if city.report.daily.length}
-				<WeeklyForecast daily={city.report.daily} today={city.today} />
-			{:else}
-				<p class="muted">AEMET no ha publicado la previsión a siete días de {city.name}.</p>
-			{/if}
-		{/if}
-
-		<div class="columns">
-			{#if city.summary && (city.summary.today || city.summary.tomorrow || city.summary.week)}
-				<section aria-labelledby="resumen">
-					<div class="section-head">
-						<h2 id="resumen">Qué tiempo va a hacer en {city.name}</h2>
+		<!-- Dos columnas en escritorio. En pantallas menores se deshacen y `order` intercala. -->
+		<div class="sheet">
+			<div class="column">
+				{#if city.report}
+					<div class="hourly">
+						{#if city.report.hourly.length}
+							<HourlyForecast hourly={city.report.hourly} today={city.today} />
+						{:else}
+							<p class="muted">
+								AEMET no ha publicado la previsión por horas de {city.name}. La diaria sí está
+								disponible.
+							</p>
+						{/if}
 					</div>
-					<div class="prose">
-						{#if city.summary.today}<p>{city.summary.today}</p>{/if}
-						{#if city.summary.tomorrow}<p>{city.summary.tomorrow}</p>{/if}
-						{#if city.summary.week}<p>{city.summary.week}</p>{/if}
-					</div>
-				</section>
-			{/if}
 
-			<section aria-labelledby="ficha">
-				<div class="section-head"><h2 id="ficha">Ficha del municipio</h2></div>
-				<dl>
-					<div><dt>Provincia</dt><dd><a href={city.province.path}>{city.province.name}</a></dd></div>
-					<div><dt>Comunidad</dt><dd><a href={city.community.path}>{city.community.name}</a></dd></div>
-					{#if city.altitudeM !== null}
-						<div><dt>Altitud</dt><dd class="num">{formatInteger(city.altitudeM)} m</dd></div>
-					{/if}
-					{#if city.population}
-						<div>
-							<dt>Habitantes, según AEMET</dt>
-							<dd class="num">{formatInteger(city.population)}</dd>
+					<div class="weekly">
+						{#if city.report.daily.length}
+							<WeeklyForecast daily={city.report.daily} today={city.today} />
+						{:else}
+							<p class="muted">AEMET no ha publicado la previsión a siete días de {city.name}.</p>
+						{/if}
+					</div>
+				{/if}
+
+				{#if summary}
+					<section class="summary" aria-labelledby="resumen">
+						<div class="section-head">
+							<h2 id="resumen">Qué tiempo va a hacer en {city.name}</h2>
 						</div>
-					{/if}
-					<div><dt>Código INE</dt><dd class="num">{city.code}</dd></div>
-					<div>
-						<dt>Fuente</dt>
-						<dd><a href="https://www.aemet.es/es/eltiempo/prediccion/municipios" rel="external">AEMET</a></dd>
-					</div>
-				</dl>
-			</section>
-		</div>
+						<div class="prose">
+							{#if summary.today}<p>{summary.today}</p>{/if}
+							{#if summary.tomorrow}<p>{summary.tomorrow}</p>{/if}
+							{#if summary.week}<p>{summary.week}</p>{/if}
+						</div>
+					</section>
+				{/if}
+			</div>
 
-		{#if city.nearby.length}
-			<section aria-labelledby="cercanos">
-				<div class="section-head">
-					<h2 id="cercanos">El tiempo cerca de {city.name}</h2>
-					<p><a href={city.province.path}>Todos los municipios de {city.province.name}</a></p>
-				</div>
-				<ul class="link-grid">
-					{#each city.nearby as item (item.code)}
-						<li>
-							<a href={item.path}>
-								{item.name}
-								<small class="num">
-									{[
-										item.province !== city.province.name ? item.province : null,
-										formatDistance(item.distanceKm)
-									]
-										.filter(Boolean)
-										.join(', ')}
-								</small>
-							</a>
-						</li>
-					{/each}
-				</ul>
-			</section>
-		{/if}
+			<div class="column">
+				{#if city.report}
+					<div class="metrics"><MetricGrid report={city.report} {today} /></div>
+				{/if}
+
+				<section class="facts" class:alone={!summary} aria-labelledby="ficha">
+					<div class="section-head"><h2 id="ficha">Ficha del municipio</h2></div>
+					<dl>
+						<div><dt>Provincia</dt><dd><a href={city.province.path}>{city.province.name}</a></dd></div>
+						<div><dt>Comunidad</dt><dd><a href={city.community.path}>{city.community.name}</a></dd></div>
+						{#if city.altitudeM !== null}
+							<div><dt>Altitud</dt><dd class="num">{formatInteger(city.altitudeM)} m</dd></div>
+						{/if}
+						{#if city.population}
+							<div>
+								<dt>Habitantes, según AEMET</dt>
+								<dd class="num">{formatInteger(city.population)}</dd>
+							</div>
+						{/if}
+						<div><dt>Código INE</dt><dd class="num">{city.code}</dd></div>
+						<div>
+							<dt>Fuente</dt>
+							<dd><a href="https://www.aemet.es/es/eltiempo/prediccion/municipios" rel="external">AEMET</a></dd>
+						</div>
+					</dl>
+				</section>
+
+				{#if city.nearby.length}
+					<section class="nearby" aria-labelledby="cercanos">
+						<div class="section-head">
+							<h2 id="cercanos">El tiempo cerca de {city.name}</h2>
+							<p><a href={city.province.path}>Todos los municipios de {city.province.name}</a></p>
+						</div>
+						<ul class="link-grid">
+							{#each city.nearby as item (item.code)}
+								<li>
+									<a href={item.path}>
+										{item.name}
+										<small class="num">
+											{[
+												item.province !== city.province.name ? item.province : null,
+												formatDistance(item.distanceKm)
+											]
+												.filter(Boolean)
+												.join(', ')}
+										</small>
+									</a>
+								</li>
+							{/each}
+						</ul>
+					</section>
+				{/if}
+			</div>
+		</div>
 
 		{#if city.homonyms.length}
 			<section aria-labelledby="homonimos">
@@ -158,19 +174,80 @@
 {/if}
 
 <style>
-	.columns {
+	.sheet {
 		display: grid;
-		gap: 2.5rem 4rem;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 2.25rem;
 	}
 
-	@media (min-width: 860px) {
-		.columns {
-			grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+	.column {
+		display: contents;
+	}
+
+	.column > * {
+		min-width: 0;
+	}
+
+	.hourly {
+		order: 1;
+	}
+
+	.metrics {
+		order: 2;
+	}
+
+	.weekly {
+		order: 3;
+	}
+
+	.summary {
+		order: 4;
+	}
+
+	.facts {
+		order: 5;
+	}
+
+	.nearby {
+		order: 6;
+	}
+
+	/* Tableta: resumen y ficha, uno al lado del otro. */
+	@media (min-width: 760px) and (max-width: 1023px) {
+		.sheet {
+			grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+			gap: 2.75rem 2.5rem;
+		}
+
+		.hourly,
+		.metrics,
+		.weekly,
+		.nearby {
+			grid-column: 1 / -1;
+		}
+
+		/* Sin resumen, la ficha no deja media fila vacía. */
+		.facts.alone {
+			grid-column: 1 / -1;
+		}
+	}
+
+	@media (min-width: 1024px) {
+		.sheet {
+			grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+			align-items: start;
+			gap: clamp(2rem, 3vw, 3rem);
+		}
+
+		.column {
+			display: grid;
+			gap: 2.75rem;
+			min-width: 0;
 		}
 	}
 
 	.prose {
-		font-size: var(--step-1);
+		font-size: 1.0625rem;
 	}
 
 	dl > div {

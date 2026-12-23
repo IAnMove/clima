@@ -79,8 +79,16 @@ html {
 	scroll-behavior: smooth;
 }
 
+/* Móvil apaisado: cada píxel de alto cuenta. */
+@media (orientation: landscape) and (max-height: 540px) {
+	:root {
+		--header-height: 48px;
+	}
+}
+
 body {
 	margin: 0;
+	overflow-x: clip;
 	background: var(--page);
 	color: var(--ink);
 	font-family: system-ui, -apple-system, 'Segoe UI Variable Text', 'Segoe UI', Roboto, sans-serif;
@@ -149,9 +157,13 @@ main:focus {
 }
 
 .wrap {
-	width: min(100%, 1120px);
+	--gutter: clamp(1rem, 4vw, 2rem);
+
+	width: min(100%, 1320px);
 	margin-inline: auto;
-	padding-inline: clamp(1rem, 4vw, 2rem);
+	/* El recorte de la cámara, con el móvil apaisado, no debe tapar el texto. */
+	padding-right: max(var(--gutter), env(safe-area-inset-right));
+	padding-left: max(var(--gutter), env(safe-area-inset-left));
 }
 
 .stack {
@@ -198,15 +210,27 @@ main:focus {
 	font-variant-numeric: tabular-nums;
 }
 
-/* Listas de enlaces de los directorios. */
+/*
+ * Listas de enlaces de los directorios: tantas columnas como quepan, con cuatro como máximo.
+ * La anchura mínima crece con el contenedor, así que vale igual en la página que en un lateral.
+ */
 .link-grid {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
+	grid-template-columns: repeat(
+		auto-fill,
+		minmax(min(100%, max(9.5rem, (100% - 4.6rem) / 4)), 1fr)
+	);
 	gap: 0 1.5rem;
+}
+
+.link-grid > li {
+	min-width: 0;
+	overflow-wrap: break-word;
 }
 
 .link-grid a {
 	display: block;
+	min-height: 44px;
 	padding: 0.6rem 0;
 	border-bottom: 1px solid var(--line);
 	color: var(--ink);

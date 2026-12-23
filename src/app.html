@@ -6,6 +6,13 @@
 		<meta name="color-scheme" content="light dark" />
 		<meta name="theme-color" content="#f2f6f9" media="(prefers-color-scheme: light)" />
 		<meta name="theme-color" content="#0c141e" media="(prefers-color-scheme: dark)" />
+		<script>
+			try {
+				if (localStorage.getItem('clima.viewMode') === 'minimal') {
+					document.documentElement.dataset.viewMode = 'minimal';
+				}
+			} catch {}
+		</script>
 		%sveltekit.head%
 	</head>
 	<!-- Los datos se precargan al pulsar y no al pasar por encima: cada ficha puede costar dos peticiones a AEMET. -->

@@ -307,8 +307,7 @@
 	.scroller {
 		position: relative;
 		overflow-x: auto;
-		overscroll-behavior-x: contain;
-		scroll-snap-type: x proximity;
+		overscroll-behavior-x: contain;		scroll-snap-type: x proximity;
 		scrollbar-width: thin;
 		scrollbar-color: var(--line) transparent;
 	}

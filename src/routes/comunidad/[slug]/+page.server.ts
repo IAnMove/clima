@@ -1,5 +1,6 @@
 import { error, redirect } from '@sveltejs/kit';
 import { getDirectory } from '$lib/application/get-directory';
+import { landscapeOfProvince } from '$lib/geo/landscape';
 import {
 	COMMUNITIES,
 	communityInSentence,
@@ -40,6 +41,10 @@ export const load: PageServerLoad = async ({ params, setHeaders }) => {
 	return {
 		seo: communitySeo(community),
 		crumbs: communityCrumbs(community),
+		scene: {
+			landscape: landscapeOfProvince(community.provinceCodes[0]),
+			code: `${community.provinceCodes[0]}000`
+		},
 		name: community.name,
 		inSentence: communityInSentence(community),
 		ofName: ofCommunity(community),

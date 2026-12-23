@@ -14,32 +14,32 @@
 	);
 </script>
 
-<div class="wrap stack">
-	<DirectoryHead crumbs={data.crumbs} {title}>
-		{#if data.isAutonomousCity}
-			<p>{data.community.climate}</p>
-			{#if data.capital}
-				<p><a href={data.capital.path}>Ver la previsión completa de {data.name}</a></p>
-			{/if}
-		{:else}
-			<p>
-				{#if data.complete}
-					Previsión de AEMET para sus {formatInteger(data.total)} municipios,
-				{:else}
-					Previsión de AEMET para sus municipios,
-				{/if}
-				por horas y a siete días.
-				{#if data.capital}
-					La capital es <a href={data.capital.path}>{data.capital.name}</a>.
-				{/if}
-			</p>
-			<p>
-				{data.siblings.length ? `Forma parte ${data.community.ofName}.` : ''}
-				{data.community.climate}
-			</p>
+<DirectoryHead crumbs={data.crumbs} {title} scene={data.scene}>
+	{#if data.isAutonomousCity}
+		<p>{data.community.climate}</p>
+		{#if data.capital}
+			<p><a href={data.capital.path}>Ver la previsión completa de {data.name}</a></p>
 		{/if}
-	</DirectoryHead>
+	{:else}
+		<p>
+			{#if data.complete}
+				Previsión de AEMET para sus {formatInteger(data.total)} municipios,
+			{:else}
+				Previsión de AEMET para sus municipios,
+			{/if}
+			por horas y a siete días.
+			{#if data.capital}
+				La capital es <a href={data.capital.path}>{data.capital.name}</a>.
+			{/if}
+		</p>
+		<p>
+			{data.siblings.length ? `Forma parte ${data.community.ofName}.` : ''}
+			{data.community.climate}
+		</p>
+	{/if}
+</DirectoryHead>
 
+<div class="wrap stack">
 	{#if data.featured.length > 1}
 		<section aria-labelledby="destacados">
 			<div class="section-head"><h2 id="destacados">Capital y municipios principales</h2></div>

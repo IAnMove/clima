@@ -7,15 +7,15 @@
 	let { data }: PageProps = $props();
 </script>
 
-<div class="wrap stack">
-	<DirectoryHead crumbs={data.crumbs} title="El tiempo en {data.inSentence}">
-		<p>{data.climate}</p>
-		<p>
-			Elige una provincia o entra directamente en un municipio para ver la previsión de AEMET por
-			horas y a siete días.
-		</p>
-	</DirectoryHead>
+<DirectoryHead crumbs={data.crumbs} title="El tiempo en {data.inSentence}" scene={data.scene}>
+	<p>{data.climate}</p>
+	<p>
+		Elige una provincia o entra directamente en un municipio para ver la previsión de AEMET por
+		horas y a siete días.
+	</p>
+</DirectoryHead>
 
+<div class="wrap stack">
 	<section aria-labelledby="provincias">
 		<div class="section-head">
 			<h2 id="provincias">
@@ -55,7 +55,7 @@
 <style>
 	.provinces {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, max(16rem, (100% - 6.1rem) / 4)), 1fr));
 		gap: 1.5rem 2rem;
 	}
 

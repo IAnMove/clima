@@ -9,6 +9,7 @@
 
 	let { data }: PageProps = $props();
 
+	const live = $derived(data.cities.filter((city) => city.temperatureC !== null).slice(0, 5));
 	const hasSaved = $derived(savedPlaces.favorites.length > 0 || savedPlaces.recent.length > 0);
 </script>
 
@@ -18,21 +19,53 @@
 		moment={data.sky.moment}
 		windKmh={data.sky.windKmh}
 		precipitationProbabilityPercent={data.sky.precipitationProbabilityPercent}
-		altitudeM={900}
+		landscape="metropolis"
+		code="28079"
+		altitudeM={657}
+		population={3_300_000}
 	>
-		<h1>¿Qué tiempo va a hacer en tu municipio?</h1>
-		<p class="lead">
-			La previsión oficial de AEMET para los más de 8.000 municipios de España, por horas y a siete
-			días.
-		</p>
-		<div class="search">
-			<MunicipalitySearch size="large" />
+		<div class="intro" class:split={live.length > 0}>
+			<div>
+				<h1>¿Qué tiempo va a hacer en tu municipio?</h1>
+				<p class="lead">
+					La previsión oficial de AEMET para los más de 8.000 municipios de España, por horas y a
+					siete días.
+				</p>
+				<div class="search">
+					<MunicipalitySearch size="large" />
+				</div>
+				{#if data.sky.isLive}
+					<p class="caption">
+						De fondo, el cielo de Madrid a esta hora: {skyLabel(
+							null,
+							data.sky.condition
+						).toLowerCase()}.
+					</p>
+				{/if}
+			</div>
+			{#if live.length}
+				<!-- Resumen visual para pantallas anchas; la lista completa va justo debajo. -->
+				<div class="now">
+					<p>Ahora mismo</p>
+					<ul>
+						{#each live as city (city.code)}
+							<li>
+								<a href={city.path}>
+									<span class="name">{city.name}</span>
+									<WeatherIcon
+										condition={city.condition ?? 'unknown'}
+										night={city.isNight}
+										size={24}
+										label={skyLabel(null, city.condition ?? 'unknown')}
+									/>
+									<span class="temp num">{formatTemp(city.temperatureC)}</span>
+								</a>
+							</li>
+						{/each}
+					</ul>
+				</div>
+			{/if}
 		</div>
-		{#if data.sky.isLive}
-			<p class="caption">
-				De fondo, el cielo de Madrid a esta hora: {skyLabel(null, data.sky.condition).toLowerCase()}.
-			</p>
-		{/if}
 	</Atmosphere>
 </div>
 
@@ -139,8 +172,84 @@
 
 	/* Las sugerencias se abren por encima de lo que viene después. */
 	.hero {
+		--hero-min-height: clamp(26rem, 60svh, 40rem);
+
 		position: relative;
 		z-index: 2;
+	}
+
+	.intro {
+		padding-top: clamp(1rem, 4vw, 2.75rem);
+	}
+
+	.now {
+		display: none;
+	}
+
+	@media (min-width: 1024px) {
+		.intro.split {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr) minmax(0, 21rem);
+			align-items: start;
+			gap: 4rem;
+		}
+
+		.now {
+			display: block;
+			padding: 1rem 1.25rem 0.6rem;
+			border: 1px solid rgb(255 255 255 / 0.16);
+			border-radius: calc(var(--radius) + 4px);
+			background: rgb(5 15 32 / 0.55);
+			-webkit-backdrop-filter: blur(14px);
+			backdrop-filter: blur(14px);
+			--icon-cloud: rgb(255 255 255 / 0.28);
+			--icon-sun: #ffd36b;
+			--icon-moon: #e3e9fb;
+			--rain: #a9d4ff;
+		}
+
+		.now > p {
+			font-weight: 650;
+		}
+
+		.now a {
+			display: flex;
+			align-items: center;
+			gap: 0.75rem;
+			min-height: 46px;
+			border-top: 1px solid rgb(255 255 255 / 0.14);
+			color: inherit;
+			text-decoration: none;
+		}
+
+		.now li:first-child a {
+			border-top: 0;
+		}
+
+		.now a:hover .name {
+			text-decoration: underline;
+		}
+	}
+
+	@media (orientation: landscape) and (max-height: 540px) {
+		.hero {
+			--hero-min-height: 0;
+		}
+
+		h1 {
+			max-width: none;
+			font-size: clamp(1.6rem, 1.2rem + 1.8vw, 2.4rem);
+		}
+
+		.lead {
+			max-width: none;
+			margin-top: 0.4rem;
+			font-size: 1rem;
+		}
+
+		.intro .search {
+			margin-top: 0.9rem;
+		}
 	}
 
 	.search {

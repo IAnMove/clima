@@ -1,6 +1,7 @@
 import { error, redirect } from '@sveltejs/kit';
 import { getDirectory } from '$lib/application/get-directory';
 import type { MunicipalityLink } from '$lib/domain/municipality';
+import { landscapeOfProvince } from '$lib/geo/landscape';
 import {
 	communityInSentence,
 	communityOfProvince,
@@ -47,6 +48,7 @@ export const load: PageServerLoad = async ({ params, setHeaders }) => {
 	return {
 		seo: provinceSeo(province, directory.complete ? municipalities.length : null),
 		crumbs: provinceCrumbs(province),
+		scene: { landscape: landscapeOfProvince(province.code), code: province.capitalCode },
 		name: province.name,
 		inSentence: provinceInSentence(province),
 		isAutonomousCity: isAutonomousCity(province),

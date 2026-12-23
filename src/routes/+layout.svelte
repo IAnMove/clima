@@ -7,6 +7,7 @@
 	import SiteHeader from '$lib/components/site-header.svelte';
 	import { SITE_NAME, absoluteUrl, jsonLdScript } from '$lib/seo';
 	import { savedPlaces } from '$lib/state/saved-places.svelte';
+	import { viewMode } from '$lib/state/view-mode.svelte';
 	import faviconIco from '../../assets/clima.ico';
 
 	let { children } = $props();
@@ -14,7 +15,14 @@
 	const seo = $derived(page.error ? null : (page.data.seo ?? null));
 	const canonical = $derived(seo ? absoluteUrl(seo.canonicalPath) : null);
 
-	onMount(() => savedPlaces.connect());
+	onMount(() => {
+		const disconnectPlaces = savedPlaces.connect();
+		const disconnectViewMode = viewMode.connect();
+		return () => {
+			disconnectPlaces();
+			disconnectViewMode();
+		};
+	});
 </script>
 
 <svelte:head>
