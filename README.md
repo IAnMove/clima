@@ -1,71 +1,53 @@
-# Clima Visual (SvelteKit + AEMET)
+# clima.iaen.es
 
-App de clima por ciudad con ruta dinámica (`/:city`), modo visual híbrido (foto/minimalista) y arquitectura desacoplada para cambiar de proveedor meteorológico.
+El tiempo por municipios en España sobre una atmósfera viva, con los datos oficiales de AEMET.
+SvelteKit 2, Svelte 5 y `@sveltejs/adapter-node`.
 
-## Stack
-
-- SvelteKit con SSR (la portada se prerenderiza; cada municipio se pinta en el HTML inicial)
-- API interna en SvelteKit (oculta la API key de AEMET)
-- Clean Architecture (domain/application/infrastructure)
-- Adapter: `@sveltejs/adapter-node`
-
-## Variables de entorno
-
-Copia `.env.example` a `.env` y rellena:
-
-```env
-AEMET_API_KEY=tu_clave_real
-WEATHER_PROVIDER=aemet
-```
-
-## Desarrollo
+## Puesta en marcha
 
 ```sh
 npm install
+cp .env.example .env   # y rellena AEMET_API_KEY
 npm run dev
 ```
 
-Abre `http://localhost:5173/oviedo`.
-
-Para exponer en red/VPN:
-
-```sh
-npm run dev:vpn
-```
-
-Abre `http://IP_DE_TU_EQUIPO:4173/oviedo` desde la red VPN.
-
-## Flujo de datos
-
-1. `/:city` -> API interna `GET /api/weather/:city`
-2. Resolución de municipio (AEMET maestro)
-3. Predicción horaria + diaria por código de municipio
-4. Render visual con paginación por horas y por días
-5. Si no existe o hay ambigüedad, devuelve sugerencias y filtro por provincia
-
-## Endpoints internos
-
-- `GET /api/weather/:city?province=&code=`
-- `GET /api/municipalities?province=&q=`
-
-## Build
+`AEMET_API_KEY` es la única variable de entorno. Sin ella la web arranca igual, en modo degradado:
+directorios, fichas sin previsión y enlaces internos.
 
 ```sh
-npm run check
+npm run check     # tipos y accesibilidad
 npm run build
-npm run preview
+npm run preview   # servidor Node en 127.0.0.1:4173, lee .env
 ```
 
-Con `adapter-node`, `npm run preview` levanta el servidor Node; en este proyecto queda fijado en `http://127.0.0.1:4173` y carga variables desde `.env`.
+## Rutas
 
-Para servir el build en red/VPN:
+| Ruta | Contenido |
+| --- | --- |
+| `/` | Buscador, ciudades principales y directorio de comunidades y provincias |
+| `/<municipio>` | Ficha con la previsión. Es la URL canónica |
+| `/<municipio>?code=XXXXX` | La misma ficha por código INE. Solo es canónica si hay homónimos |
+| `/comunidad/<slug>`, `/provincia/<slug>` | Directorios enlazados |
+| `/buscar?q=` | Resultados de búsqueda, también sin JavaScript (`noindex`) |
+| `/sitemap.xml` | Portada, comunidades, provincias y municipios principales |
+| `/api/weather/<municipio>?code=&province=` | Previsión en JSON |
+| `/api/municipalities?q=&province=` | Provincias, autocompletado o municipios de una provincia |
 
-```sh
-npm run preview:vpn
-```
+## Cómo está organizado
 
-Si necesitas URL pública temporal (sin tocar DNS), puedes usar un túnel:
+- `src/lib/domain`: tipos y puerto `WeatherProvider`.
+- `src/lib/geo`: comunidades, provincias, nombres y **municipios principales**
+  (`featured-municipalities.ts`: añade ahí una línea para ampliar el sitemap).
+- `src/lib/application`: directorio de municipios, casos de uso y datos de la ficha.
+- `src/lib/infrastructure`: cliente, parser y proveedor de AEMET, y caché en memoria.
+- `src/lib/weather`: formato, cielo, avisos destacados y resumen redactado.
+- `src/lib/components`: interfaz; `weather-fx/` es el motor de lluvia, nieve, nubes y estrellas.
 
-```sh
-npx localtunnel --port 4173
-```
+## Caché y resiliencia
+
+- Predicciones: 20 min frescas, 12 h más servibles si AEMET falla, máximo 400 (LRU).
+- Maestro de municipios: 24 h fresco, 30 días servible. Si no se puede descargar, se usa la lista
+  de municipios principales.
+- Peticiones en vuelo compartidas, seis simultáneas como mucho, plazo de 8 s, un reintento en
+  errores transitorios y pausa de 30 s tras un 429.
+- Un municipio válido nunca devuelve 500: si no hay datos, la ficha lo dice y conserva la navegación.

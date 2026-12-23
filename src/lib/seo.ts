@@ -1,197 +1,277 @@
-import { slugToQuery, toSlug } from './utils/text';
+import type { WeatherReport } from '$lib/domain/weather';
+import {
+	communityInSentence,
+	communityOfProvince,
+	communityPath,
+	isAutonomousCity,
+	ofCommunity,
+	provinceInSentence,
+	provincePath,
+	type Community,
+	type Province
+} from '$lib/geo/territory';
+import { formatTemp } from '$lib/weather/format';
+import { skyPhrase } from '$lib/weather/summary';
 
 export const SITE_ORIGIN = 'https://clima.iaen.es';
+export const SITE_NAME = 'clima.iaen.es';
 
 export interface PageSeo {
 	title: string;
 	description: string;
-	canonical: string;
+	/** Ruta canónica, siempre empezando por `/`. */
+	canonicalPath: string;
 	robots: 'index,follow' | 'noindex,follow';
-	image?: string | null;
-	jsonLd?: Record<string, unknown> | null;
+	jsonLd: JsonLdNode[];
 }
 
-const SITE_NAME = 'Clima Visual';
+type JsonLdNode = Record<string, unknown>;
+
+export interface Crumb {
+	name: string;
+	path: string;
+}
+
+export function absoluteUrl(path: string): string {
+	return `${SITE_ORIGIN}${path}`;
+}
+
+/** Serializa JSON-LD como <script>, escapando `<` para que ningún dato cierre la etiqueta. */
+export function jsonLdScript(nodes: JsonLdNode[]): string {
+	const json = JSON.stringify({ '@context': 'https://schema.org', '@graph': nodes });
+	return `<script type="application/ld+json">${json.replace(/</g, '\\u003c')}</script>`;
+}
+
+export function communityCrumbs(community: Community): Crumb[] {
+	return [
+		{ name: 'Inicio', path: '/' },
+		{ name: community.name, path: communityPath(community) }
+	];
+}
+
+export function provinceCrumbs(province: Province): Crumb[] {
+	const community = communityOfProvince(province);
+	// En las comunidades uniprovinciales los dos niveles se llaman igual.
+	const name =
+		province.name !== community.name
+			? province.name
+			: isAutonomousCity(province)
+				? `Ciudad de ${province.name}`
+				: `Provincia de ${province.name}`;
+	return [...communityCrumbs(community), { name, path: provincePath(province) }];
+}
+
+const HOME_TITLE = 'El tiempo en los municipios de España, con datos de AEMET | clima.iaen.es';
 const HOME_DESCRIPTION =
-	'Consulta el tiempo en los municipios de España: temperatura, probabilidad de lluvia, viento y previsión por horas y días. Datos de AEMET.';
+	'Consulta el tiempo en cualquier municipio de España: temperatura, lluvia, viento e índice UV por horas y a 7 días, con los datos oficiales de AEMET y sin publicidad.';
 
-export const homeSeo: PageSeo = {
-	title: 'Tiempo por municipio en España | Clima Visual',
-	description: HOME_DESCRIPTION,
-	canonical: `${SITE_ORIGIN}/`,
-	robots: 'index,follow',
-	jsonLd: {
-		'@context': 'https://schema.org',
-		'@type': 'WebSite',
-		name: SITE_NAME,
-		url: `${SITE_ORIGIN}/`,
-		inLanguage: 'es-ES',
-		description: HOME_DESCRIPTION
-	}
-};
-
-/** Serializa JSON-LD como <script>, escapando `<` para evitar inyección de HTML. */
-export function jsonLdScript(data: Record<string, unknown>): string {
-	const json = JSON.stringify(data).replace(/</g, '\\u003c');
-	return `<script type="application/ld+json">${json}</script>`;
+export function homeSeo(): PageSeo {
+	return {
+		title: HOME_TITLE,
+		description: HOME_DESCRIPTION,
+		canonicalPath: '/',
+		robots: 'index,follow',
+		jsonLd: [
+			{
+				...websiteNode(),
+				description: HOME_DESCRIPTION,
+				potentialAction: {
+					'@type': 'SearchAction',
+					target: {
+						'@type': 'EntryPoint',
+						urlTemplate: `${SITE_ORIGIN}/buscar?q={search_term_string}`
+					},
+					'query-input': 'required name=search_term_string'
+				}
+			}
+		]
+	};
 }
 
-export function isPageSeo(value: unknown): value is PageSeo {
-	if (!value || typeof value !== 'object') {
-		return false;
-	}
-
-	const record = value as Record<string, unknown>;
-	return (
-		typeof record.title === 'string' &&
-		typeof record.description === 'string' &&
-		typeof record.canonical === 'string' &&
-		(record.robots === 'index,follow' || record.robots === 'noindex,follow') &&
-		(record.image === undefined || record.image === null || typeof record.image === 'string') &&
-		(record.jsonLd === undefined ||
-			record.jsonLd === null ||
-			(typeof record.jsonLd === 'object' && !Array.isArray(record.jsonLd)))
+export function communitySeo(community: Community): PageSeo {
+	const name = communityInSentence(community);
+	return directorySeo(
+		`El tiempo en ${name}: provincias y municipios | clima.iaen.es`,
+		`El tiempo en ${name} por provincias y municipios: temperatura, lluvia y viento por horas y a 7 días, con datos de AEMET. ${community.climate}`,
+		communityCrumbs(community)
 	);
 }
 
-export function labelFromSlug(slug: string): string {
-	const words = slugToQuery(slug).split(/\s+/).filter(Boolean);
-	if (!words.length) {
-		return 'España';
-	}
-
-	return words
-		.map((word) => word.charAt(0).toLocaleUpperCase('es-ES') + word.slice(1))
-		.join(' ');
+export function provinceSeo(province: Province, municipalityCount: number | null): PageSeo {
+	const name = provinceInSentence(province);
+	const community = communityOfProvince(province);
+	const scope =
+		municipalityCount && municipalityCount > 1
+			? `los ${municipalityCount} municipios`
+			: 'todos los municipios';
+	return directorySeo(
+		isAutonomousCity(province)
+			? `El tiempo en ${province.name}, ciudad autónoma | clima.iaen.es`
+			: `El tiempo en los municipios ${ofProvince(province)} | clima.iaen.es`,
+		isAutonomousCity(province)
+			? `El tiempo en ${name}: temperatura, lluvia, viento e índice UV por horas y a 7 días, con datos oficiales de AEMET.`
+			: `El tiempo en ${scope} ${ofProvince(province)}${community.name === province.name ? '' : ` (${community.name})`}: temperatura, lluvia y viento por horas y a 7 días, con datos oficiales de AEMET.`,
+		provinceCrumbs(province)
+	);
 }
 
-export function fallbackSeo(pathname: string): PageSeo {
-	if (pathname === '/' || pathname === '') {
-		return homeSeo;
-	}
-
-	const slug = pathname.replace(/^\/+|\/+$/g, '').split('/')[0] ?? '';
-	if (!slug || slug.includes('.')) {
-		return homeSeo;
-	}
-
-	return buildCitySeo(slug, null, false);
+export interface CitySeoInput {
+	name: string;
+	path: string;
+	province: Province;
+	crumbs: Crumb[];
+	latitude: number | null;
+	longitude: number | null;
+	altitudeM: number | null;
+	report: WeatherReport | null;
+	/** `false` si no se ha podido confirmar que el municipio existe. */
+	verified: boolean;
 }
 
-export function buildCitySeo(citySlug: string, payload: unknown, isDebugMode: boolean): PageSeo {
-	const label = labelFromSlug(citySlug);
-	const record = asRecord(payload);
-	const status = readString(record?.status);
-	const report = asRecord(record?.report);
-	const location = asRecord(report?.location);
-	const municipality = asRecord(record?.municipality);
-	const name = readString(location?.name) ?? readString(municipality?.name) ?? label;
-	const province = readString(location?.province) ?? readString(municipality?.province);
-	const place = province ? `${name} (${province})` : name;
-	const canonicalPath = readString(record?.canonicalPath);
-	const canonical =
-		status === 'ok' && canonicalPath?.startsWith('/')
-			? `${SITE_ORIGIN}${canonicalPath}`
-			: `${SITE_ORIGIN}/${toSlug(citySlug) || encodeURIComponent(citySlug)}`;
-	// Cualquier estado distinto de 'ok' (not_found, ambiguous, error o desconocido) no se indexa.
-	const noindex = isDebugMode || status !== 'ok';
+export function citySeo(input: CitySeoInput): PageSeo {
+	const { name, province, report } = input;
+	const community = communityOfProvince(province);
+	const place = name === province.name ? name : `${name} (${province.name})`;
+	const now = report?.current?.temperatureC ?? null;
+	const today = report?.daily[0];
+
 	const title =
-		status === 'not_found'
-			? `No encontramos ${label} | Clima Visual`
-			: status === 'ambiguous'
-				? `Varios municipios llamados ${label} | Clima Visual`
-				: `Tiempo en ${place} | Clima Visual`;
-	const description =
-		status === 'not_found'
-			? `No hay un municipio llamado ${label} en el listado de AEMET. Prueba con otro nombre o filtra por provincia.`
-			: status === 'ambiguous'
-				? `Hay varios municipios llamados ${label}. Elige la provincia para ver el tiempo.`
-				: `Tiempo en ${place}: temperatura, probabilidad de lluvia, viento y previsión por horas y días. Datos de AEMET.`;
+		now !== null
+			? `El tiempo en ${place}: ${formatTemp(now)} y previsión a 7 días`
+			: `El tiempo en ${place} hoy y a 7 días | clima.iaen.es`;
 
-	if (noindex) {
-		return { title, description, canonical, robots: 'noindex,follow', image: null, jsonLd: null };
-	}
+	const facts = [
+		now !== null
+			? `Ahora, ${formatTemp(now)}${report?.current?.description ? ` y ${skyPhrase(report.current.description)}` : ''}.`
+			: null,
+		today && today.maxTemperatureC !== null && today.minTemperatureC !== null
+			? `Hoy, máxima de ${formatTemp(today.maxTemperatureC)} y mínima de ${formatTemp(today.minTemperatureC)}${today.precipitationProbabilityPercent !== null ? `, con un ${today.precipitationProbabilityPercent} % de probabilidad de lluvia` : ''}.`
+			: null
+	].filter(Boolean);
+	const description = `El tiempo en ${place}. ${facts.length ? `${facts.join(' ')} ` : ''}Previsión por horas y a 7 días con datos de AEMET.`;
 
-	const latitude = readFirstNumber([location, municipality], ['latitude', 'lat']);
-	const longitude = readFirstNumber([location, municipality], ['longitude', 'lon', 'lng']);
-	const hasGeo =
-		latitude !== null &&
-		longitude !== null &&
-		Math.abs(latitude) <= 90 &&
-		Math.abs(longitude) <= 180;
-
-	const placeNode: Record<string, unknown> = {
-		'@type': 'Place',
-		'@id': `${canonical}#place`,
-		name,
-		address: {
-			'@type': 'PostalAddress',
-			addressLocality: name,
-			...(province ? { addressRegion: province } : {}),
-			addressCountry: 'ES'
-		},
-		...(hasGeo ? { geo: { '@type': 'GeoCoordinates', latitude, longitude } } : {})
-	};
+	const url = absoluteUrl(input.path);
+	const geo =
+		input.latitude !== null && input.longitude !== null
+			? {
+					geo: {
+						'@type': 'GeoCoordinates',
+						latitude: input.latitude,
+						longitude: input.longitude,
+						...(input.altitudeM !== null ? { elevation: input.altitudeM } : {})
+					}
+				}
+			: {};
 
 	return {
 		title,
 		description,
-		canonical,
-		robots: 'index,follow',
-		image: readHttpsUrl(asRecord(report?.backgroundImage)?.url),
-		jsonLd: {
-			'@context': 'https://schema.org',
-			'@graph': [
-				{
-					'@type': 'WebPage',
-					'@id': canonical,
-					url: canonical,
-					name: title,
-					description,
-					inLanguage: 'es-ES',
-					isPartOf: { '@type': 'WebSite', name: SITE_NAME, url: `${SITE_ORIGIN}/` },
-					about: { '@id': `${canonical}#place` },
-					breadcrumb: { '@id': `${canonical}#breadcrumb` }
+		canonicalPath: input.path,
+		robots: input.verified ? 'index,follow' : 'noindex,follow',
+		jsonLd: [
+			{
+				...webPageNode(url, title, description),
+				about: { '@id': `${url}#lugar` }
+			},
+			{
+				'@type': 'Place',
+				'@id': `${url}#lugar`,
+				name,
+				address: {
+					'@type': 'PostalAddress',
+					addressLocality: name,
+					addressRegion: community.name,
+					addressCountry: 'ES'
 				},
-				placeNode,
-				{
-					'@type': 'BreadcrumbList',
-					'@id': `${canonical}#breadcrumb`,
-					itemListElement: [
-						{ '@type': 'ListItem', position: 1, name: 'Inicio', item: `${SITE_ORIGIN}/` },
-						{ '@type': 'ListItem', position: 2, name: place, item: canonical }
-					]
-				}
-			]
-		}
+				...geo
+			},
+			breadcrumbNode(url, input.crumbs)
+		]
 	};
 }
 
-export function buildSitemapXml(municipalities: Array<{ name: string; code: string }>): string {
-	const locs = new Set<string>([`${SITE_ORIGIN}/`]);
+export function ambiguousSeo(name: string, slug: string): PageSeo {
+	return {
+		title: `Municipios llamados ${name} | clima.iaen.es`,
+		description: `Hay varios municipios llamados ${name}. Elige la provincia para ver el tiempo.`,
+		canonicalPath: `/${slug}`,
+		robots: 'noindex,follow',
+		jsonLd: []
+	};
+}
 
-	for (const municipality of municipalities) {
-		const loc = municipalityUrl(municipality.name, municipality.code);
-		if (loc) {
-			locs.add(loc);
-		}
-	}
+export function searchSeo(query: string): PageSeo {
+	return {
+		title: query
+			? `Resultados para «${query}» | clima.iaen.es`
+			: 'Buscar un municipio | clima.iaen.es',
+		description: 'Busca cualquier municipio de España y consulta su previsión del tiempo.',
+		canonicalPath: '/buscar',
+		robots: 'noindex,follow',
+		jsonLd: []
+	};
+}
 
-	const urls = [...locs]
-		.sort((a, b) => a.localeCompare(b, 'es'))
-		.map((loc) => `  <url><loc>${escapeXml(loc)}</loc></url>`)
+export function buildSitemapXml(paths: Iterable<string>): string {
+	const urls = [...new Set(paths)]
+		.map((path) => `  <url><loc>${escapeXml(absoluteUrl(path))}</loc></url>`)
 		.join('\n');
-
 	return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
 }
 
-function municipalityUrl(name: string, code: string): string | null {
-	const slug = toSlug(name);
-	if (!slug || !/^\d{5}$/.test(code)) {
-		return null;
-	}
+function ofProvince(province: Province): string {
+	const community = communityOfProvince(province);
+	return provinceInSentence(province).startsWith('la provincia')
+		? `de la provincia de ${province.name}`
+		: ofCommunity(community);
+}
 
-	return `${SITE_ORIGIN}/${slug}?code=${code}`;
+function directorySeo(title: string, description: string, crumbs: Crumb[]): PageSeo {
+	const { path } = crumbs[crumbs.length - 1];
+	const url = absoluteUrl(path);
+	return {
+		title,
+		description,
+		canonicalPath: path,
+		robots: 'index,follow',
+		jsonLd: [webPageNode(url, title, description), breadcrumbNode(url, crumbs)]
+	};
+}
+
+function websiteNode(): JsonLdNode {
+	return {
+		'@type': 'WebSite',
+		'@id': `${SITE_ORIGIN}/#web`,
+		name: SITE_NAME,
+		url: `${SITE_ORIGIN}/`,
+		inLanguage: 'es-ES'
+	};
+}
+
+function webPageNode(url: string, name: string, description: string): JsonLdNode {
+	return {
+		'@type': 'WebPage',
+		'@id': url,
+		url,
+		name,
+		description,
+		inLanguage: 'es-ES',
+		isPartOf: websiteNode(),
+		breadcrumb: { '@id': `${url}#ruta` }
+	};
+}
+
+function breadcrumbNode(url: string, crumbs: Crumb[]): JsonLdNode {
+	return {
+		'@type': 'BreadcrumbList',
+		'@id': `${url}#ruta`,
+		itemListElement: crumbs.map((crumb, index) => ({
+			'@type': 'ListItem',
+			position: index + 1,
+			name: crumb.name,
+			item: absoluteUrl(crumb.path)
+		}))
+	};
 }
 
 function escapeXml(value: string): string {
@@ -201,47 +281,4 @@ function escapeXml(value: string): string {
 		.replaceAll('>', '&gt;')
 		.replaceAll('"', '&quot;')
 		.replaceAll("'", '&apos;');
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-	if (!value || typeof value !== 'object') {
-		return null;
-	}
-
-	return value as Record<string, unknown>;
-}
-
-function readFirstNumber(
-	records: Array<Record<string, unknown> | null>,
-	keys: string[]
-): number | null {
-	for (const record of records) {
-		for (const key of keys) {
-			const value = record?.[key];
-			if (typeof value === 'number' && Number.isFinite(value)) {
-				return value;
-			}
-		}
-	}
-	return null;
-}
-
-function readHttpsUrl(value: unknown): string | null {
-	const raw = readString(value);
-	if (!raw) return null;
-	try {
-		const parsed = new URL(raw);
-		return parsed.protocol === 'https:' ? parsed.href : null;
-	} catch {
-		return null;
-	}
-}
-
-function readString(value: unknown): string | null {
-	if (typeof value !== 'string') {
-		return null;
-	}
-
-	const trimmed = value.trim();
-	return trimmed || null;
 }

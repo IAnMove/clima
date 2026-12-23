@@ -5,8 +5,8 @@ export interface SwrCacheOptions<V> {
 	staleMs: number;
 	/** Tiempo (ms) que se recuerda un fallo para no martillear el origen (0 = no se recuerda). */
 	errorTtlMs?: number;
-	/** Número máximo de entradas (LRU). */
-	maxEntries?: number;
+	/** Límite estricto de entradas: al superarlo se expulsa la menos usada (LRU). */
+	maxEntries: number;
 }
 
 interface CacheEntry<V> {
@@ -22,7 +22,8 @@ interface FailureEntry {
 
 /**
  * Caché en memoria con TTL, stale-while-revalidate, dedupe de peticiones en vuelo,
- * caché negativa de errores y expulsión LRU.
+ * caché negativa de errores y expulsión LRU. Nunca guarda más de `maxEntries` valores
+ * ni más de `maxEntries` fallos.
  */
 export class SwrCache<V> {
 	private readonly entries = new Map<string, CacheEntry<V>>();
@@ -31,36 +32,35 @@ export class SwrCache<V> {
 	private readonly maxEntries: number;
 
 	constructor(private readonly options: SwrCacheOptions<V>) {
-		this.maxEntries = Math.max(1, options.maxEntries ?? 500);
+		this.maxEntries = Math.max(1, Math.floor(options.maxEntries));
 	}
 
 	get(key: string, loader: () => Promise<V>): Promise<V> {
-		const now = Date.now();
-		const entry = this.entries.get(key);
-
-		if (entry) {
-			if (entry.freshUntil > now) {
-				this.touch(key, entry);
-				return Promise.resolve(entry.value);
-			}
-
-			if (entry.staleUntil > now) {
-				this.touch(key, entry);
-				// Revalidación en segundo plano; si falla seguimos sirviendo el dato stale.
-				this.load(key, loader).catch(() => undefined);
-				return Promise.resolve(entry.value);
-			}
-
-			this.entries.delete(key);
+		const entry = this.liveEntry(key);
+		if (!entry) {
+			return this.load(key, loader);
 		}
 
-		return this.load(key, loader);
+		this.touch(key, entry);
+		if (entry.freshUntil <= Date.now()) {
+			// Revalidación en segundo plano; si falla seguimos sirviendo el dato caducado.
+			this.load(key, loader).catch(() => undefined);
+		}
+		return Promise.resolve(entry.value);
 	}
 
-	/** Devuelve el valor (fresco o stale) sin disparar cargas. */
+	/** Devuelve el valor (fresco o caducado) sin disparar cargas ni alterar el orden LRU. */
 	peek(key: string): V | undefined {
+		return this.liveEntry(key)?.value;
+	}
+
+	private liveEntry(key: string): CacheEntry<V> | undefined {
 		const entry = this.entries.get(key);
-		return entry && entry.staleUntil > Date.now() ? entry.value : undefined;
+		if (entry && entry.staleUntil <= Date.now()) {
+			this.entries.delete(key);
+			return undefined;
+		}
+		return entry;
 	}
 
 	private load(key: string, loader: () => Promise<V>): Promise<V> {
@@ -100,23 +100,12 @@ export class SwrCache<V> {
 
 	private store(key: string, value: V): void {
 		const now = Date.now();
-		const ttlOption = this.options.ttlMs;
-		const ttl = typeof ttlOption === 'function' ? ttlOption(value) : ttlOption;
+		const { ttlMs, staleMs } = this.options;
+		const ttl = typeof ttlMs === 'function' ? ttlMs(value) : ttlMs;
 
 		this.entries.delete(key);
-		this.entries.set(key, {
-			value,
-			freshUntil: now + ttl,
-			staleUntil: now + ttl + this.options.staleMs
-		});
-
-		while (this.entries.size > this.maxEntries) {
-			const oldest = this.entries.keys().next();
-			if (oldest.done) {
-				break;
-			}
-			this.entries.delete(oldest.value);
-		}
+		this.entries.set(key, { value, freshUntil: now + ttl, staleUntil: now + ttl + staleMs });
+		this.evict(this.entries);
 	}
 
 	private recordFailure(key: string, error: unknown): void {
@@ -127,13 +116,16 @@ export class SwrCache<V> {
 
 		this.failures.delete(key);
 		this.failures.set(key, { until: Date.now() + errorTtl, error });
+		this.evict(this.failures);
+	}
 
-		while (this.failures.size > this.maxEntries) {
-			const oldest = this.failures.keys().next();
-			if (oldest.done) {
-				break;
+	/** Un `Map` conserva el orden de inserción: la primera clave es la menos usada. */
+	private evict(map: Map<string, unknown>): void {
+		for (const key of map.keys()) {
+			if (map.size <= this.maxEntries) {
+				return;
 			}
-			this.failures.delete(oldest.value);
+			map.delete(key);
 		}
 	}
 
@@ -141,21 +133,4 @@ export class SwrCache<V> {
 		this.entries.delete(key);
 		this.entries.set(key, entry);
 	}
-}
-
-/** Resuelve con `fallback` si la promesa tarda más de `ms` o falla. La promesa original sigue su curso. */
-export function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
-	return new Promise<T>((resolve) => {
-		const timer = setTimeout(() => resolve(fallback), ms);
-		promise.then(
-			(value) => {
-				clearTimeout(timer);
-				resolve(value);
-			},
-			() => {
-				clearTimeout(timer);
-				resolve(fallback);
-			}
-		);
-	});
 }

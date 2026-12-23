@@ -1,14 +1,20 @@
 // See https://svelte.dev/docs/kit/types#app.d.ts
-// for information about these interfaces
+import type { MunicipalityLink } from '$lib/domain/municipality';
+import type { PageSeo } from '$lib/seo';
+
 declare global {
 	const __BUILD_COMMIT__: string;
 
 	namespace App {
-		// interface Error {}
-		// interface Locals {}
-		// interface PageData {}
-		// interface PageState {}
-		// interface Platform {}
+		interface Error {
+			message: string;
+			/** Municipios parecidos al que no se ha encontrado. */
+			suggestions?: MunicipalityLink[];
+		}
+
+		interface PageData {
+			seo?: PageSeo;
+		}
 	}
 }
 

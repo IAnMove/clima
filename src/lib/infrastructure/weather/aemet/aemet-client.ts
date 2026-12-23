@@ -9,12 +9,14 @@ interface AemetEnvelope {
 
 const AEMET_BASE_URL = 'https://opendata.aemet.es/opendata/api';
 /** Plazo total (sobre + datos) para un dataset de previsión. */
-const AEMET_DATASET_TIMEOUT_MS = 10_000;
+const AEMET_DATASET_TIMEOUT_MS = 8_000;
 /** El maestro de municipios es grande y se refresca en segundo plano. */
 const AEMET_MASTER_TIMEOUT_MS = 20_000;
 const AEMET_MAX_CONCURRENCY = 6;
 const AEMET_MAX_QUEUE = 200;
 const AEMET_RATE_LIMIT_COOLDOWN_MS = 30_000;
+const AEMET_MAX_ATTEMPTS = 2;
+const AEMET_RETRY_DELAY_MS = 300;
 
 // Estado compartido por proceso: limita la presión sobre AEMET bajo mucho tráfico.
 let activeAemetRequests = 0;
@@ -67,15 +69,23 @@ function releaseAemetSlot(): void {
 	activeAemetRequests = Math.max(0, activeAemetRequests - 1);
 }
 
+/** Fallo de AEMET. `transient` indica que merece la pena reintentar enseguida. */
+export class AemetError extends Error {
+	constructor(
+		message: string,
+		readonly transient = false
+	) {
+		super(message);
+		this.name = 'AemetError';
+	}
+}
+
 export class AemetClient {
 	private readonly apiKey: string;
 
+	/** Sin clave el cliente se crea igual y falla en cada petición: la web degrada, no se cae. */
 	constructor(apiKey = env.AEMET_API_KEY ?? '') {
 		this.apiKey = apiKey.trim();
-
-		if (!this.apiKey) {
-			throw new Error('AEMET_API_KEY no está configurada');
-		}
 	}
 
 	async getMunicipalitiesRaw(): Promise<unknown[]> {
@@ -96,30 +106,49 @@ export class AemetClient {
 	}
 
 	private async fetchDataset<T>(path: string, timeoutMs = AEMET_DATASET_TIMEOUT_MS): Promise<T> {
-		if (Date.now() < aemetCooldownUntil) {
-			throw new Error('AEMET está limitando peticiones (429); se reintentará en breve');
+		if (!this.apiKey) {
+			throw new AemetError('AEMET_API_KEY no está configurada');
 		}
 
-		// Un único plazo para la cola, el sobre y la descarga de datos.
+		// Un único plazo para la cola, el sobre, la descarga de datos y el reintento.
 		const signal = AbortSignal.timeout(timeoutMs);
 		await acquireAemetSlot(signal);
 
 		try {
-			const envelope = await this.fetchJson<AemetEnvelope>(`${AEMET_BASE_URL}${path}`, true, signal);
+			for (let attempt = 1; ; attempt += 1) {
+				if (Date.now() < aemetCooldownUntil) {
+					throw new AemetError('AEMET está limitando peticiones (429); se reintentará en breve');
+				}
 
-			if (envelope?.estado === 429) {
-				tripRateLimit();
+				try {
+					return await this.fetchDatasetOnce<T>(path, signal);
+				} catch (error) {
+					if (attempt >= AEMET_MAX_ATTEMPTS || signal.aborted || !isTransient(error)) {
+						throw error;
+					}
+					await sleep(AEMET_RETRY_DELAY_MS + Math.random() * AEMET_RETRY_DELAY_MS);
+				}
 			}
-
-			if (!envelope?.datos) {
-				const message = envelope?.descripcion ?? 'AEMET no devolvió URL de datos';
-				throw new Error(message);
-			}
-
-			return await this.fetchJson<T>(envelope.datos, false, signal);
 		} finally {
 			releaseAemetSlot();
 		}
+	}
+
+	private async fetchDatasetOnce<T>(path: string, signal: AbortSignal): Promise<T> {
+		const envelope = await this.fetchJson<AemetEnvelope>(`${AEMET_BASE_URL}${path}`, true, signal);
+
+		if (envelope?.estado === 429) {
+			tripRateLimit();
+		}
+
+		if (!envelope?.datos) {
+			throw new AemetError(
+				envelope?.descripcion ?? 'AEMET no devolvió URL de datos',
+				(envelope?.estado ?? 0) >= 500
+			);
+		}
+
+		return this.fetchJson<T>(envelope.datos, false, signal);
 	}
 
 	private async fetchJson<T>(url: string, includeApiKey: boolean, signal: AbortSignal): Promise<T> {
@@ -142,7 +171,10 @@ export class AemetClient {
 
 		if (!response.ok) {
 			const body = await decodeResponseText(response);
-			throw new Error(`AEMET ${response.status}: ${body.slice(0, 200)}`);
+			throw new AemetError(
+				`AEMET ${response.status}: ${body.slice(0, 200)}`,
+				response.status >= 500
+			);
 		}
 
 		const text = await decodeResponseText(response);
@@ -151,9 +183,18 @@ export class AemetClient {
 			const parsed = JSON.parse(text) as T;
 			return repairMojibakeDeep(parsed);
 		} catch {
-			throw new Error('Respuesta de AEMET no es JSON válido');
+			throw new AemetError('Respuesta de AEMET no es JSON válido', true);
 		}
 	}
+}
+
+/** `fetch` lanza `TypeError` cuando se corta la conexión; el plazo agotado no se reintenta. */
+function isTransient(error: unknown): boolean {
+	return error instanceof AemetError ? error.transient : error instanceof TypeError;
+}
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function decodeResponseText(response: Response): Promise<string> {

@@ -1,7 +1,7 @@
 import type { WeatherCondition } from '$lib/domain/weather';
 import type { WeatherFxInput } from './types';
 
-export type PrecipitationLevel = 'none' | 'low' | 'medium' | 'high';
+type PrecipitationLevel = 'none' | 'low' | 'medium' | 'high';
 const PRECIPITATION_PARTICLE_MULTIPLIER = 2;
 
 export interface RainParticle {
@@ -86,8 +86,9 @@ const DEFAULT_INPUT: WeatherFxInput = {
 	condition: 'unknown',
 	windKmh: 0,
 	precipitationProbabilityPercent: 0,
-	active: true,
-	qualityScale: 1
+	isNight: false,
+	qualityScale: 1,
+	still: false
 };
 
 export class WeatherFxSimulation {
@@ -96,7 +97,6 @@ export class WeatherFxSimulation {
 	private input: WeatherFxInput = DEFAULT_INPUT;
 	private time = 0;
 	private stormFlash = 0;
-	private precipLevel: PrecipitationLevel = 'none';
 
 	private readonly rainParticles: RainParticle[] = [];
 	private readonly snowParticles: SnowParticle[] = [];
@@ -121,8 +121,8 @@ export class WeatherFxSimulation {
 		const windStrength = clamp(this.input.windKmh / 90, 0, 1);
 		const windPxPerSecond = lerp(8, 310, windStrength);
 		const precipStrength = clamp(this.input.precipitationProbabilityPercent / 100, 0, 1);
-		const condition = this.input.active ? this.input.condition : 'unknown';
-		const qualityScale = clamp(this.input.qualityScale ?? 1, 0.12, 1);
+		const { condition } = this.input;
+		const qualityScale = clamp(this.input.qualityScale, 0.12, 1);
 		const particleDensityScale = resolveParticleDensityScale(this.width, this.height) * qualityScale;
 		const atmosphericDensityScale =
 			lerp(0.66, 1, particleDensityScale) * lerp(0.8, 1, qualityScale);
@@ -131,32 +131,22 @@ export class WeatherFxSimulation {
 		const fogFactor =
 			qualityScale < 0.2 ? 0 : qualityScale < 0.35 ? 0.2 : qualityScale < 0.6 ? 0.42 : 1;
 
-		this.precipLevel = resolvePrecipitationLevel(condition, precipStrength);
-		const rainIntensity = getRainIntensity(condition, precipStrength, this.precipLevel);
-		const snowIntensity = getSnowIntensity(condition, precipStrength, this.precipLevel);
+		const precipLevel = resolvePrecipitationLevel(condition, precipStrength);
+		const rainIntensity = getRainIntensity(condition, precipStrength, precipLevel);
+		const snowIntensity = getSnowIntensity(condition, precipStrength, precipLevel);
 		const cloudIntensity = getCloudIntensity(condition);
 		const fogIntensity = getFogIntensity(condition);
 		const windIntensity = clamp((windStrength - 0.05) / 0.95, 0, 1);
 
 		const targetRain = Math.round(
-			(this.input.active ? rainIntensity : 0) *
-				340 *
-				PRECIPITATION_PARTICLE_MULTIPLIER *
-				particleDensityScale
+			rainIntensity * 340 * PRECIPITATION_PARTICLE_MULTIPLIER * particleDensityScale
 		);
 		const targetSnow = Math.round(
-			(this.input.active ? snowIntensity : 0) *
-				210 *
-				PRECIPITATION_PARTICLE_MULTIPLIER *
-				particleDensityScale
+			snowIntensity * 210 * PRECIPITATION_PARTICLE_MULTIPLIER * particleDensityScale
 		);
-		const targetCloud = Math.round(
-			(this.input.active ? cloudIntensity : 0) * 14 * atmosphericDensityScale * cloudFactor
-		);
-		const targetFog = Math.round(
-			(this.input.active ? fogIntensity : 0) * 20 * atmosphericDensityScale * fogFactor
-		);
-		const targetWind = Math.round((this.input.active ? windIntensity : 0) * 58 * particleDensityScale);
+		const targetCloud = Math.round(cloudIntensity * 14 * atmosphericDensityScale * cloudFactor);
+		const targetFog = Math.round(fogIntensity * 20 * atmosphericDensityScale * fogFactor);
+		const targetWind = Math.round(windIntensity * 58 * particleDensityScale);
 
 		this.syncRain(targetRain, windPxPerSecond, rainIntensity);
 		this.syncSnow(targetSnow);
@@ -173,20 +163,8 @@ export class WeatherFxSimulation {
 		this.updateStormFlash(dt, condition, rainIntensity);
 	}
 
-	getSunAmount(): number {
-		if (!this.input.active) {
-			return 0;
-		}
-
-		return this.input.condition === 'clear' ? 0.86 : this.input.condition === 'cloudy' ? 0.18 : 0;
-	}
-
 	getStormFlash(): number {
 		return this.stormFlash;
-	}
-
-	getPrecipitationLevel(): PrecipitationLevel {
-		return this.precipLevel;
 	}
 
 	getRainParticles(): readonly RainParticle[] {
@@ -345,7 +323,7 @@ export class WeatherFxSimulation {
 			}
 		}
 
-		const qualityScale = clamp(this.input.qualityScale ?? 1, 0.12, 1);
+		const qualityScale = clamp(this.input.qualityScale, 0.12, 1);
 		const splashLimit = Math.round(
 			340 *
 				PRECIPITATION_PARTICLE_MULTIPLIER *
@@ -359,7 +337,8 @@ export class WeatherFxSimulation {
 
 	private updateStormFlash(dt: number, condition: WeatherCondition, rainIntensity: number): void {
 		if (condition === 'storm' && rainIntensity > 0) {
-			if (Math.random() < dt * (0.42 + rainIntensity)) {
+			// Un relámpago cada varios segundos: lejos del límite de tres destellos por segundo.
+			if (this.stormFlash === 0 && Math.random() < dt * (0.1 + rainIntensity * 0.18)) {
 				this.stormFlash = rand(0.4, 0.94);
 			}
 		}
@@ -403,7 +382,7 @@ export class WeatherFxSimulation {
 		condition: WeatherCondition,
 		randomX: boolean
 	): CloudParticle {
-		const qualityScale = clamp(this.input.qualityScale ?? 1, 0.12, 1);
+		const qualityScale = clamp(this.input.qualityScale, 0.12, 1);
 		const depth = rand(0.52, 1.28);
 		const topBand =
 			condition === 'fog' ? rand(0.06, 0.42) : condition === 'clear' ? rand(0.04, 0.24) : rand(0.05, 0.36);
@@ -596,7 +575,10 @@ function getSnowIntensity(
 
 function getCloudIntensity(condition: WeatherCondition): number {
 	if (condition === 'clear') {
-		return 0.24;
+		return 0.12;
+	}
+	if (condition === 'partly') {
+		return 0.46;
 	}
 	if (condition === 'fog') {
 		return 0.62;
@@ -614,7 +596,7 @@ function getFogIntensity(condition: WeatherCondition): number {
 	if (condition === 'cloudy') {
 		return 0.3;
 	}
-	return 0.12;
+	return condition === 'clear' ? 0 : 0.12;
 }
 
 function randFromSeed(seed: number, min: number, max: number): number {
