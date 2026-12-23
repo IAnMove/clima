@@ -101,7 +101,7 @@
 	}
 
 	.search {
-		width: min(100%, 360px);
+		width: min(100%, 440px);
 		margin-inline: auto;
 	}
 

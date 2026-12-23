@@ -11,7 +11,7 @@ cp .env.example .env   # y rellena AEMET_API_KEY
 npm run dev
 ```
 
-`AEMET_API_KEY` es la única variable de entorno. Sin ella la web arranca igual, en modo degradado:
+`AEMET_API_KEY` es la única variable de entorno necesaria. Sin ella la web arranca igual, en modo degradado:
 directorios, fichas sin previsión y enlaces internos.
 
 ```sh
@@ -31,6 +31,7 @@ npm run preview   # servidor Node en 127.0.0.1:4173, lee .env
 | `/buscar?q=` | Resultados de búsqueda, también sin JavaScript (`noindex`) |
 | `/sitemap.xml` | Portada, comunidades, provincias y municipios principales |
 | `/api/weather/<municipio>?code=&province=` | Previsión en JSON |
+| `/api/photo/<municipio>?code=` | Foto elegida para la ficha, o `null` si ninguna es buena |
 | `/api/municipalities?q=&province=` | Provincias, autocompletado o municipios de una provincia |
 
 ## Cómo está organizado
@@ -43,7 +44,22 @@ npm run preview   # servidor Node en 127.0.0.1:4173, lee .env
 - `src/lib/weather`: formato, cielo, avisos destacados y resumen redactado.
 - `src/lib/components`: interfaz; `weather-fx/` es el motor de lluvia, nieve, nubes y estrellas.
 
+## Fondo de las fichas
+
+- **Foto**: `infrastructure/photos` reúne candidatas del artículo de Wikipedia y de Wikidata
+  (P4291 y P18), comprueba que el artículo es el del municipio (código INE o coordenadas), descarta
+  escudos, mapas, retratos y detalles, y puntúa el resto. Si ninguna llega al umbral no hay foto.
+  Las palabras y los pesos están en `photo-scoring.ts`.
+- **Minimalista**: `weather/cityscape.ts` dibuja costa, ciudad, montaña o pueblo a partir del código
+  INE; `geo/landscape.ts` decide cuál toca.
+- La preferencia se guarda en `localStorage` (`clima.viewMode`).
+- `WIKIMEDIA_USER_AGENT` (opcional) cambia el `User-Agent` con el que se consulta Wikimedia. Conviene
+  incluir en él un contacto.
+
 ## Caché y resiliencia
+
+- Fotos: 24 h frescas y 7 días servibles; «sin foto», 6 h; fallos, 5 min. Máximo 400 (LRU) y cuatro
+  búsquedas simultáneas. La ficha espera 0,7 s como mucho; si no llega, la pide el navegador.
 
 - Predicciones: 20 min frescas, 12 h más servibles si AEMET falla, máximo 400 (LRU).
 - Maestro de municipios: 24 h fresco, 30 días servible. Si no se puede descargar, se usa la lista

@@ -74,26 +74,3 @@ export function skyGradient(condition: WeatherCondition, phase: DayPhase): Gradi
 	}
 	return DAY[condition];
 }
-
-/**
- * Perfil del horizonte: colinas suaves a nivel del mar y crestas marcadas en altura.
- * Es determinista, de modo que cada municipio tiene siempre el mismo.
- */
-export function horizonPath(seed: number, altitudeM: number | null, layer: number): string {
-	const altitude = Math.min(1600, Math.max(0, altitudeM ?? 350));
-	const relief = 14 + (altitude / 1600) * 78;
-	const base = 118 + layer * 26;
-	const height = relief * (1 - layer * 0.32);
-	const steps = 24;
-
-	const points = Array.from({ length: steps + 1 }, (_, index) => {
-		const x = (index / steps) * 1200;
-		const wave =
-			Math.sin(index * 0.55 + seed * 0.7 + layer * 2.1) * 0.55 +
-			Math.sin(index * 1.7 + seed * 1.3 + layer) * 0.3 +
-			Math.sin(index * 3.1 + seed * 2.9) * 0.15;
-		return `${x.toFixed(0)} ${(base - ((wave + 1) / 2) * height).toFixed(1)}`;
-	});
-
-	return `M0 200 L${points.join(' L')} L1200 200 Z`;
-}

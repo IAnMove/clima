@@ -145,9 +145,18 @@
 	}
 
 	dl > div {
-		flex: 1 1 9.5rem;
-		padding: 1rem 1.1rem 1.1rem;
+		/* Dos por fila en el móvil y en la columna lateral; tres o más cuando hay sitio. */
+		flex: 1 1 calc(50% - 1px);
+		min-width: 0;
+		padding: 0.9rem 1rem 1rem;
 		background: var(--surface);
+	}
+
+	@media (min-width: 640px) and (max-width: 1023px) {
+		dl > div {
+			flex-basis: calc(33% - 1px);
+			padding: 1rem 1.1rem 1.1rem;
+		}
 	}
 
 	dt {

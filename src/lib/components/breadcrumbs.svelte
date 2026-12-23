@@ -45,4 +45,23 @@
 	.separator {
 		margin-inline: 0.5rem;
 	}
+
+	/* En una sola línea que se desliza: dos renglones de ruta se comerían la cabecera. */
+	@media (max-width: 639px) {
+		ol {
+			flex-wrap: nowrap;
+			overflow-x: auto;
+			scrollbar-width: none;
+			white-space: nowrap;
+		}
+
+		li {
+			flex: none;
+			min-height: 40px;
+		}
+
+		.separator {
+			margin-inline: 0.4rem;
+		}
+	}
 </style>
