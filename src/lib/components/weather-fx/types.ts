@@ -1,17 +1,12 @@
 import type { WeatherCondition } from '$lib/domain/weather';
 
-export type WeatherRenderer = 'canvas2d' | 'pixijs';
-
 export interface WeatherFxInput {
 	condition: WeatherCondition;
 	windKmh: number;
 	precipitationProbabilityPercent: number;
-	active: boolean;
-	qualityScale?: number;
-}
-
-export interface WeatherFxEngine {
-	setInput(input: WeatherFxInput): void;
-	resize(width: number, height: number): void;
-	destroy(): void;
+	isNight: boolean;
+	/** De 0.12 a 1: ajusta partículas, resolución y fotogramas al dispositivo. */
+	qualityScale: number;
+	/** Dibuja un único fotograma quieto (`prefers-reduced-motion`). */
+	still: boolean;
 }

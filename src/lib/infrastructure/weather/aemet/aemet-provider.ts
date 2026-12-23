@@ -1,1082 +1,133 @@
-﻿import type { Municipality, ProvinceMunicipalities } from '$lib/domain/municipality';
-import type {
-	MunicipalityResolution,
-	ResolveMunicipalityInput,
-	WeatherProvider
-} from '$lib/domain/ports/weather-provider';
-import type { DailyWeather, HourlyWeather, WeatherCondition, WeatherImage, WeatherReport } from '$lib/domain/weather';
-import { normalizeSearchValue } from '$lib/utils/text';
-import { SwrCache, withTimeout } from '$lib/infrastructure/cache/swr-cache';
-import { AemetClient } from './aemet-client';
+﻿import type { Municipality } from '$lib/domain/municipality';
+import type { WeatherProvider } from '$lib/domain/ports/weather-provider';
+import type { WeatherReport } from '$lib/domain/weather';
+import { timeZoneOfCode } from '$lib/geo/territory';
+import { SwrCache } from '$lib/infrastructure/cache/swr-cache';
+import { localClock, pad2 } from '$lib/utils/time';
+import { AemetClient, AemetError } from './aemet-client';
+import {
+	parseDaily,
+	parseHeader,
+	parseHourly,
+	parseMunicipality,
+	parseSunTimes
+} from './aemet-parser';
 
-type UnknownRecord = Record<string, unknown>;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
 
-const MUNICIPALITIES_TTL_MS = 6 * 60 * 60 * 1000;
-const MUNICIPALITIES_STALE_MS = 7 * 24 * 60 * 60 * 1000;
-const WEATHER_TTL_MS = 8 * 60 * 1000;
-const WEATHER_STALE_MS = 3 * 60 * 60 * 1000;
-const MAX_WEATHER_CACHE_ENTRIES = 1500;
-const IMAGE_TTL_MS = 24 * 60 * 60 * 1000;
-const IMAGE_MISS_TTL_MS = 60 * 60 * 1000;
-const IMAGE_STALE_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_IMAGE_CACHE_ENTRIES = 3000;
-const IMAGE_LOOKUP_BUDGET_MS = 2_500;
+/** AEMET actualiza la predicción municipal unas pocas veces al día. */
+const WEATHER_TTL_MS = 20 * MINUTE_MS;
+/** Si solo llegó una de las dos predicciones se vuelve a intentar pronto. */
+const PARTIAL_WEATHER_TTL_MS = 2 * MINUTE_MS;
+/** La predicción horaria cubre 48 h: medio día de margen sigue siendo útil si AEMET cae. */
+const WEATHER_STALE_MS = 12 * HOUR_MS;
+/** Un informe ocupa unos 40 KB, así que la caché completa ronda los 16 MB. */
+const MAX_WEATHER_ENTRIES = 400;
+const MUNICIPALITIES_TTL_MS = 24 * HOUR_MS;
+const MUNICIPALITIES_STALE_MS = 30 * 24 * HOUR_MS;
 const FAILURE_BACKOFF_MS = 30_000;
 
 export class AemetWeatherProvider implements WeatherProvider {
 	readonly id = 'aemet';
 
-	private readonly municipalitiesCache = new SwrCache<Municipality[]>({
+	private readonly municipalities = new SwrCache<Municipality[]>({
 		ttlMs: MUNICIPALITIES_TTL_MS,
 		staleMs: MUNICIPALITIES_STALE_MS,
 		errorTtlMs: FAILURE_BACKOFF_MS,
 		maxEntries: 1
 	});
-	private readonly weatherCache = new SwrCache<WeatherReport>({
-		ttlMs: WEATHER_TTL_MS,
+	private readonly reports = new SwrCache<WeatherReport>({
+		ttlMs: (report) =>
+			report.hourly.length && report.daily.length ? WEATHER_TTL_MS : PARTIAL_WEATHER_TTL_MS,
 		staleMs: WEATHER_STALE_MS,
 		errorTtlMs: FAILURE_BACKOFF_MS,
-		maxEntries: MAX_WEATHER_CACHE_ENTRIES
-	});
-	private readonly imageCache = new SwrCache<WeatherImage | null>({
-		ttlMs: (image) => (image ? IMAGE_TTL_MS : IMAGE_MISS_TTL_MS),
-		staleMs: IMAGE_STALE_MS,
-		errorTtlMs: 5 * 60 * 1000,
-		maxEntries: MAX_IMAGE_CACHE_ENTRIES
+		maxEntries: MAX_WEATHER_ENTRIES
 	});
 
 	constructor(private readonly client: AemetClient = new AemetClient()) {}
 
-	async resolveMunicipality(input: ResolveMunicipalityInput): Promise<MunicipalityResolution> {
-		const municipalities = await this.getMunicipalities();
+	listMunicipalities(): Promise<Municipality[]> {
+		return this.municipalities.get('all', async () => {
+			const raw = await this.client.getMunicipalitiesRaw();
+			const parsed = raw
+				.map(parseMunicipality)
+				.filter((item): item is Municipality => item !== null);
 
-		if (input.code) {
-			const requestedCode = normalizeMunicipalityCode(input.code);
-			if (requestedCode) {
-				const found = municipalities.find((item) => item.code === requestedCode);
-				if (found) {
-					return { kind: 'resolved', municipality: found };
-				}
+			if (!parsed.length) {
+				// Un maestro vacío es un fallo: se sigue sirviendo el anterior.
+				throw new AemetError('AEMET devolvió un maestro de municipios vacío');
 			}
-		}
-
-		const normalizedQuery = normalizeSearchValue(input.query);
-		if (!normalizedQuery) {
-			return {
-				kind: 'not_found',
-				query: input.query,
-				suggestions: [],
-				provinceSuggestions: []
-			};
-		}
-
-		const provinceFilter = normalizeSearchValue(input.province ?? '');
-		const filteredPool = provinceFilter
-			? municipalities.filter((item) =>
-					normalizeSearchValue(item.province ?? '').includes(provinceFilter)
-				)
-			: municipalities;
-
-		const exact = filteredPool.filter(
-			(item) => normalizeSearchValue(item.name) === normalizedQuery
-		);
-
-		if (exact.length === 1) {
-			return { kind: 'resolved', municipality: exact[0] };
-		}
-
-		if (exact.length > 1) {
-			return {
-				kind: 'ambiguous',
-				candidates: exact.slice(0, 20)
-			};
-		}
-
-		const startsWith = filteredPool.filter((item) =>
-			normalizeSearchValue(item.name).startsWith(normalizedQuery)
-		);
-		const contains = filteredPool.filter((item) =>
-			normalizeSearchValue(item.name).includes(normalizedQuery)
-		);
-
-		const ranked = dedupeMunicipalities([...startsWith, ...contains]);
-
-		if (ranked.length === 1) {
-			return { kind: 'resolved', municipality: ranked[0] };
-		}
-
-		if (ranked.length > 1) {
-			return {
-				kind: 'ambiguous',
-				candidates: ranked.slice(0, 20)
-			};
-		}
-
-		const suggestions = dedupeMunicipalities([
-			...municipalities.filter((item) =>
-				normalizeSearchValue(item.name).startsWith(normalizedQuery.slice(0, 3))
-			),
-			...municipalities.filter((item) =>
-				normalizeSearchValue(item.name).includes(normalizedQuery)
-			)
-		]).slice(0, 20);
-
-		return {
-			kind: 'not_found',
-			query: input.query,
-			suggestions,
-			provinceSuggestions: this.buildProvinceSuggestions(municipalities, normalizedQuery)
-		};
+			return parsed;
+		});
 	}
 
-	async getWeatherByMunicipalityCode(code: string): Promise<WeatherReport> {
-		const municipalityCode = normalizeMunicipalityCode(code);
-		if (!municipalityCode) {
-			throw new Error('Código de municipio inválido');
+	async getWeather(code: string): Promise<WeatherReport> {
+		const report = await this.reports.get(code, () => this.fetchReport(code));
+		const current = fromNow(report, new Date());
+		if (!current) {
+			throw new AemetError(`La predicción de ${code} en caché ya no cubre la fecha actual`);
 		}
-
-		const report = await this.weatherCache.get(municipalityCode, () =>
-			this.fetchWeatherReport(municipalityCode)
-		);
-
-		// La imagen pudo resolverse en segundo plano después de cachear el informe.
-		const backgroundImage =
-			report.backgroundImage ??
-			this.imageCache.peek(imageCacheKey(report.location.name, report.location.province)) ??
-			null;
-
-		// Recalcular la hora actual: el informe puede venir de caché (fresco o stale).
-		return {
-			...report,
-			current: pickCurrentHour(report.hourly) ?? report.current,
-			backgroundImage
-		};
+		return current;
 	}
 
-	private async fetchWeatherReport(municipalityCode: string): Promise<WeatherReport> {
-		const [hourlyRaw, dailyRaw] = await Promise.all([
-			this.client.getHourlyForecastRaw(municipalityCode),
-			this.client.getDailyForecastRaw(municipalityCode)
+	peekWeather(code: string): WeatherReport | null {
+		const report = this.reports.peek(code);
+		return report ? fromNow(report, new Date()) : null;
+	}
+
+	private async fetchReport(code: string): Promise<WeatherReport> {
+		const [hourlyResult, dailyResult] = await Promise.allSettled([
+			this.client.getHourlyForecastRaw(code),
+			this.client.getDailyForecastRaw(code)
 		]);
+		const hourlyRaw = hourlyResult.status === 'fulfilled' ? hourlyResult.value : null;
+		const dailyRaw = dailyResult.status === 'fulfilled' ? dailyResult.value : null;
 
-		const location = this.extractLocation(municipalityCode, dailyRaw, hourlyRaw);
-		const hourly = parseHourlyWeather(hourlyRaw);
-		const daily = parseDailyWeather(dailyRaw);
-		const current = pickCurrentHour(hourly);
-		// La imagen es decorativa: no puede bloquear la previsión. Si no llega a tiempo,
-		// la búsqueda continúa en segundo plano y queda en caché para la siguiente petición.
-		const backgroundImage = await withTimeout(
-			this.getCityImage(location.name, location.province),
-			IMAGE_LOOKUP_BUDGET_MS,
-			null
-		);
+		const hourly = parseHourly(hourlyRaw);
+		const daily = parseDaily(dailyRaw, parseSunTimes(hourlyRaw));
 
+		if (!hourly.length && !daily.length) {
+			throw dailyResult.status === 'rejected'
+				? dailyResult.reason
+				: new AemetError(`AEMET no devolvió predicción para ${code}`);
+		}
+
+		const previous = this.reports.peek(code);
+		if (previous?.hourly.length && previous.daily.length && !(hourly.length && daily.length)) {
+			// Mejor el informe completo anterior que uno nuevo a medias.
+			throw new AemetError(`Predicción incompleta para ${code}`);
+		}
+
+		const header = parseHeader(dailyRaw ?? hourlyRaw);
 		return {
 			source: this.id,
 			generatedAtIso: new Date().toISOString(),
-			location,
-			current,
+			issuedAt: header.issuedAt,
+			location: { code, name: header.name ?? '', province: header.province },
+			current: null,
 			hourly,
-			daily,
-			backgroundImage
+			daily
 		};
 	}
-
-	async listProvinces(): Promise<string[]> {
-		const municipalities = await this.getMunicipalities();
-		return [...new Set(municipalities.map((item) => item.province).filter(Boolean) as string[])]
-			.sort((a, b) => a.localeCompare(b, 'es'));
-	}
-
-	async listMunicipalities(): Promise<Municipality[]> {
-		return this.getMunicipalities();
-	}
-
-	async listMunicipalitiesByProvince(province: string): Promise<Municipality[]> {
-		const normalizedProvince = normalizeSearchValue(province);
-		const municipalities = await this.getMunicipalities();
-		return municipalities.filter((item) =>
-			normalizeSearchValue(item.province ?? '').includes(normalizedProvince)
-		);
-	}
-
-	private getMunicipalities(): Promise<Municipality[]> {
-		return this.municipalitiesCache.get('all', () => this.loadMunicipalities());
-	}
-
-	private async loadMunicipalities(): Promise<Municipality[]> {
-		const raw = await this.client.getMunicipalitiesRaw();
-		const mapped = raw
-			.map((item) => mapMunicipality(item))
-			.filter((item): item is Municipality => item !== null)
-			.sort((a, b) => {
-				const provinceCompare = (a.province ?? '').localeCompare(b.province ?? '', 'es');
-				if (provinceCompare !== 0) {
-					return provinceCompare;
-				}
-
-				return a.name.localeCompare(b.name, 'es');
-			});
-
-		if (!mapped.length) {
-			// No cachear un maestro vacío: se trata como fallo y se sigue sirviendo el anterior.
-			throw new Error('AEMET devolvió un maestro de municipios vacío');
-		}
-
-		return mapped;
-	}
-
-	private buildProvinceSuggestions(
-		municipalities: Municipality[],
-		normalizedQuery: string
-	): ProvinceMunicipalities[] {
-		if (!normalizedQuery) {
-			return [];
-		}
-
-		const byProvince = new Map<string, Municipality[]>();
-
-		for (const municipality of municipalities) {
-			if (!municipality.province) {
-				continue;
-			}
-
-			if (!byProvince.has(municipality.province)) {
-				byProvince.set(municipality.province, []);
-			}
-
-			byProvince.get(municipality.province)?.push(municipality);
-		}
-
-		const matchedProvinces = [...byProvince.entries()]
-			.filter(([province]) => normalizeSearchValue(province).includes(normalizedQuery))
-			.sort(([a], [b]) => a.localeCompare(b, 'es'))
-			.slice(0, 5);
-
-		return matchedProvinces.map(([province, items]) => ({
-			province,
-			totalMunicipalities: items.length,
-			municipalities: [...items]
-				.sort((a, b) => a.name.localeCompare(b.name, 'es'))
-				.slice(0, 30)
-		}));
-	}
-
-	private extractLocation(
-		code: string,
-		dailyRaw: unknown,
-		hourlyRaw: unknown
-	): {
-		code: string;
-		name: string;
-		province: string | null;
-		latitude: number | null;
-		longitude: number | null;
-	} {
-		const dailyRoot = extractForecastRoot(dailyRaw);
-		const hourlyRoot = extractForecastRoot(hourlyRaw);
-		const source = dailyRoot ?? hourlyRoot ?? {};
-
-		const latitude =
-			toNumber(source.latitud) ??
-			toNumber(source.latitud_dec) ??
-			toNumber(source.latitudDecimal) ??
-			null;
-		const longitude =
-			toNumber(source.longitud) ??
-			toNumber(source.longitud_dec) ??
-			toNumber(source.longitudDecimal) ??
-			null;
-
-		return {
-			code,
-			name: getString(source.nombre) ?? 'Municipio',
-			province: getString(source.provincia),
-			latitude,
-			longitude
-		};
-	}
-
-	private getCityImage(name: string, province: string | null): Promise<WeatherImage | null> {
-		return this.imageCache.get(imageCacheKey(name, province), () =>
-			lookupCityImage(name, province)
-		);
-	}
 }
 
-function imageCacheKey(name: string, province: string | null): string {
-	return normalizeSearchValue(`${name} ${province ?? ''}`);
-}
+/** Recorta las horas y los días ya pasados y fija la hora actual del municipio. */
+function fromNow(report: WeatherReport, now: Date): WeatherReport | null {
+	const clock = localClock(now, timeZoneOfCode(report.location.code));
+	const currentHour = `${clock.date}T${pad2(clock.hour)}`;
+	const hourly = report.hourly.filter((hour) => hour.isoTime >= currentHour);
+	const daily = report.daily.filter((day) => day.isoDate >= clock.date);
 
-async function lookupCityImage(name: string, province: string | null): Promise<WeatherImage | null> {
-	for (const query of buildLandscapeQueries(name, province)) {
-		const landscapeImage = await fetchFlickrLandscapeImage(query);
-		if (landscapeImage) {
-			return landscapeImage;
-		}
-	}
-
-	const candidates = buildWikipediaTitleCandidates(name, province);
-	for (const language of ['es', 'en']) {
-		for (const title of candidates) {
-			const fallbackImage = await fetchWikipediaImage(language, title);
-			if (fallbackImage) {
-				return fallbackImage;
-			}
-		}
-	}
-
-	return null;
-}
-
-function mapMunicipality(input: unknown): Municipality | null {
-	const record = asRecord(input);
-	if (!record) {
+	if (!hourly.length && !daily.length) {
 		return null;
 	}
-
-	const code = findMunicipalityCode(record);
-	const name = findFirstString(record, ['nombre', 'municipio', 'nombre_municipio']);
-	const province = findFirstString(record, ['provincia', 'nombre_provincia', 'provincia_nombre']);
-
-	if (!code || !name) {
-		return null;
-	}
-
-	const latitude =
-		toNumber(record.latitud_dec) ??
-		toNumber(record.latitud) ??
-		toNumber(record.latitud_decimal) ??
-		null;
-	const longitude =
-		toNumber(record.longitud_dec) ??
-		toNumber(record.longitud) ??
-		toNumber(record.longitud_decimal) ??
-		null;
 
 	return {
-		code,
-		name,
-		province,
-		latitude,
-		longitude
+		...report,
+		// AEMET puede publicar ya desde la hora siguiente: sirve como dato actual si es hoy.
+		current: hourly[0]?.isoTime.startsWith(clock.date) ? hourly[0] : null,
+		hourly,
+		daily
 	};
 }
-
-function findMunicipalityCode(record: UnknownRecord): string | null {
-	const candidates = [
-		record.id,
-		record.idMunicipio,
-		record.idmunicipio,
-		record.cod_ine,
-		record.codigo,
-		record.ine
-	];
-
-	for (const candidate of candidates) {
-		const asString = getString(candidate);
-		const code = normalizeMunicipalityCode(asString);
-		if (code) {
-			return code;
-		}
-	}
-
-	for (const value of Object.values(record)) {
-		const asString = getString(value);
-		const code = normalizeMunicipalityCode(asString);
-		if (code) {
-			return code;
-		}
-	}
-
-	return null;
-}
-
-function normalizeMunicipalityCode(value: string | null | undefined): string | null {
-	if (!value) {
-		return null;
-	}
-
-	const match = value.match(/\d{5}/);
-	return match ? match[0] : null;
-}
-
-function dedupeMunicipalities(municipalities: Municipality[]): Municipality[] {
-	const seen = new Set<string>();
-	const deduped: Municipality[] = [];
-
-	for (const municipality of municipalities) {
-		if (seen.has(municipality.code)) {
-			continue;
-		}
-		seen.add(municipality.code);
-		deduped.push(municipality);
-	}
-
-	return deduped;
-}
-
-function asRecord(value: unknown): UnknownRecord | null {
-	return value && typeof value === 'object' ? (value as UnknownRecord) : null;
-}
-
-function asArray<T>(value: unknown): T[] {
-	return Array.isArray(value) ? (value as T[]) : [];
-}
-
-function getString(value: unknown): string | null {
-	if (typeof value === 'string') {
-		const trimmed = value.trim();
-		return trimmed.length ? trimmed : null;
-	}
-
-	if (Array.isArray(value) && value.length > 0) {
-		return getString(value[0]);
-	}
-
-	return null;
-}
-
-function toNumber(value: unknown): number | null {
-	if (typeof value === 'number') {
-		return Number.isFinite(value) ? value : null;
-	}
-
-	const asString = getString(value);
-	if (!asString) {
-		return null;
-	}
-
-	const cleaned = asString.replace(',', '.');
-	const parsed = Number(cleaned);
-	return Number.isFinite(parsed) ? parsed : null;
-}
-
-function findFirstString(record: UnknownRecord, keys: string[]): string | null {
-	for (const key of keys) {
-		if (key in record) {
-			const value = getString(record[key]);
-			if (value) {
-				return value;
-			}
-		}
-	}
-	return null;
-}
-
-function extractForecastRoot(raw: unknown): UnknownRecord | null {
-	if (Array.isArray(raw) && raw.length > 0) {
-		return asRecord(raw[0]);
-	}
-	return asRecord(raw);
-}
-
-function parseDailyWeather(raw: unknown): DailyWeather[] {
-	const root = extractForecastRoot(raw);
-	if (!root) {
-		return [];
-	}
-
-	const prediction = asRecord(root.prediccion);
-	const days = asArray<unknown>(prediction?.dia);
-
-	const daily = days
-		.map((day) => parseDailyEntry(day))
-		.filter((item): item is DailyWeather => item !== null)
-		.sort((a, b) => a.isoDate.localeCompare(b.isoDate));
-
-	return daily;
-}
-
-function parseDailyEntry(rawDay: unknown): DailyWeather | null {
-	const day = asRecord(rawDay);
-	if (!day) {
-		return null;
-	}
-
-	const isoDate = extractIsoDate(day.fecha);
-	if (!isoDate) {
-		return null;
-	}
-
-	const temperature = asRecord(day.temperatura);
-	const minTemperatureC = toNumber(temperature?.minima);
-	const maxTemperatureC = toNumber(temperature?.maxima);
-
-	const precipitationProbabilityPercent = extractMaxValue(day.probPrecipitacion);
-	const description = extractDescription(day.estadoCielo);
-
-	return {
-		isoDate,
-		minTemperatureC,
-		maxTemperatureC,
-		precipitationProbabilityPercent,
-		description,
-		condition: inferCondition(description, precipitationProbabilityPercent)
-	};
-}
-
-function parseHourlyWeather(raw: unknown): HourlyWeather[] {
-	const root = extractForecastRoot(raw);
-	if (!root) {
-		return [];
-	}
-
-	const prediction = asRecord(root.prediccion);
-	const days = asArray<unknown>(prediction?.dia);
-	const results: HourlyWeather[] = [];
-
-	for (const rawDay of days) {
-		const day = asRecord(rawDay);
-		if (!day) {
-			continue;
-		}
-
-		const isoDate = extractIsoDate(day.fecha);
-		if (!isoDate) {
-			continue;
-		}
-
-		const slots = new Map<
-			string,
-			{
-				temperatureC: number | null;
-				humidityPercent: number | null;
-				precipitationProbabilityPercent: number | null;
-				windKmh: number | null;
-				description: string | null;
-			}
-		>();
-
-		const setSlot = (
-			hour: string,
-			updater: (
-				current: {
-					temperatureC: number | null;
-					humidityPercent: number | null;
-					precipitationProbabilityPercent: number | null;
-					windKmh: number | null;
-					description: string | null;
-				}
-			) => void
-		): void => {
-			if (!slots.has(hour)) {
-				slots.set(hour, {
-					temperatureC: null,
-					humidityPercent: null,
-					precipitationProbabilityPercent: null,
-					windKmh: null,
-					description: null
-				});
-			}
-
-			const current = slots.get(hour);
-			if (!current) {
-				return;
-			}
-
-			updater(current);
-		};
-
-		const temperatureEntries = getSeriesEntries(day.temperatura);
-		for (const entry of temperatureEntries) {
-			const hours = extractHoursFromValue(entry.hora ?? entry.periodo);
-			if (!hours.length) {
-				continue;
-			}
-
-			const value = toNumber(entry.value ?? entry.valor ?? entry.dato);
-			for (const hour of hours) {
-				setSlot(hour, (slot) => {
-					slot.temperatureC = value;
-				});
-			}
-		}
-
-		const humidityEntries = getSeriesEntries(day.humedadRelativa);
-		for (const entry of humidityEntries) {
-			const hours = extractHoursFromValue(entry.hora ?? entry.periodo);
-			if (!hours.length) {
-				continue;
-			}
-
-			const value = toNumber(entry.value ?? entry.valor ?? entry.dato);
-			for (const hour of hours) {
-				setSlot(hour, (slot) => {
-					slot.humidityPercent = value;
-				});
-			}
-		}
-
-		const precipEntries = getSeriesEntries(day.probPrecipitacion);
-		for (const entry of precipEntries) {
-			const hours = extractHoursFromValue(entry.hora ?? entry.periodo);
-			if (!hours.length) {
-				continue;
-			}
-
-			const value = toNumber(entry.value ?? entry.valor ?? entry.dato);
-			for (const hour of hours) {
-				setSlot(hour, (slot) => {
-					slot.precipitationProbabilityPercent =
-						slot.precipitationProbabilityPercent === null
-							? value
-							: Math.max(slot.precipitationProbabilityPercent, value ?? 0);
-				});
-			}
-		}
-
-		const skyEntries = getSeriesEntries(day.estadoCielo);
-		for (const entry of skyEntries) {
-			const hours = extractHoursFromValue(entry.hora ?? entry.periodo);
-			if (!hours.length) {
-				continue;
-			}
-
-			const description = getString(entry.descripcion) ?? getString(entry.value);
-			for (const hour of hours) {
-				setSlot(hour, (slot) => {
-					if (!slot.description && description) {
-						slot.description = description;
-					}
-				});
-			}
-		}
-
-		const windEntries = [...getSeriesEntries(day.viento), ...getSeriesEntries(day.vientoAndRachaMax)];
-		for (const entry of windEntries) {
-			const speedFromVelocity = toNumber(entry.velocidad);
-			const speedFallback = toNumber(entry.value ?? entry.valor);
-			const speed = speedFromVelocity ?? speedFallback;
-			if (speed === null) {
-				continue;
-			}
-
-			const hours = extractHoursFromValue(entry.hora ?? entry.periodo);
-			if (!hours.length) {
-				continue;
-			}
-
-			for (const hour of hours) {
-				setSlot(hour, (slot) => {
-					// Prefer explicit wind speed over fallback values from mixed series.
-					if (speedFromVelocity !== null || slot.windKmh === null) {
-						slot.windKmh = speed;
-					}
-				});
-			}
-		}
-
-		for (const [hour, slot] of slots) {
-			const isoTime = `${isoDate}T${hour}:00:00`;
-			const condition = inferCondition(slot.description, slot.precipitationProbabilityPercent);
-
-			results.push({
-				isoTime,
-				temperatureC: slot.temperatureC,
-				humidityPercent: slot.humidityPercent,
-				precipitationProbabilityPercent: slot.precipitationProbabilityPercent,
-				windKmh: slot.windKmh,
-				description: slot.description,
-				condition
-			});
-		}
-	}
-
-	return results.sort((a, b) => a.isoTime.localeCompare(b.isoTime)).slice(0, 72);
-}
-
-function pickCurrentHour(hourly: HourlyWeather[]): HourlyWeather | null {
-	if (!hourly.length) {
-		return null;
-	}
-
-	const now = Date.now();
-	let winner = hourly[0];
-	let bestDiff = Number.POSITIVE_INFINITY;
-
-	for (const hour of hourly) {
-		const date = Date.parse(hour.isoTime);
-		if (Number.isNaN(date)) {
-			continue;
-		}
-
-		const diff = Math.abs(date - now);
-		if (diff < bestDiff) {
-			bestDiff = diff;
-			winner = hour;
-		}
-	}
-
-	return winner;
-}
-
-function extractIsoDate(value: unknown): string | null {
-	const raw = getString(value);
-	if (!raw) {
-		return null;
-	}
-
-	const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-	if (!match) {
-		return null;
-	}
-
-	return `${match[1]}-${match[2]}-${match[3]}`;
-}
-
-function getSeriesEntries(value: unknown): UnknownRecord[] {
-	const fromArray = asArray<unknown>(value)
-		.map((item) => asRecord(item))
-		.filter((item): item is UnknownRecord => item !== null);
-
-	if (fromArray.length > 0) {
-		return fromArray;
-	}
-
-	const record = asRecord(value);
-	if (!record) {
-		return [];
-	}
-
-	return asArray<unknown>(record.dato)
-		.map((item) => asRecord(item))
-		.filter((item): item is UnknownRecord => item !== null);
-}
-
-function extractHoursFromValue(value: unknown): string[] {
-	const raw = getString(value);
-	if (!raw) {
-		return [];
-	}
-
-	return expandPeriodToHours(raw);
-}
-
-function expandPeriodToHours(period: string): string[] {
-	const normalized = period.replace(/\s+/g, '').trim();
-	if (!normalized) {
-		return [];
-	}
-
-	const singleHour = normalized.match(/^(\d{1,2})$/);
-	if (singleHour) {
-		const hour = Number(singleHour[1]);
-		return Number.isFinite(hour) ? [toHourString(hour)] : [];
-	}
-
-	const withDash = normalized.match(/^(\d{1,2})-(\d{1,2})$/);
-	if (withDash) {
-		return expandHourRange(Number(withDash[1]), Number(withDash[2]));
-	}
-
-	const compactRange = normalized.match(/^(\d{2})(\d{2})$/);
-	if (compactRange) {
-		return expandHourRange(Number(compactRange[1]), Number(compactRange[2]));
-	}
-
-	return [];
-}
-
-function expandHourRange(startRaw: number, endRaw: number): string[] {
-	if (!Number.isFinite(startRaw) || !Number.isFinite(endRaw)) {
-		return [];
-	}
-
-	const start = ((startRaw % 24) + 24) % 24;
-	const endNormalized = endRaw === 24 ? 24 : ((endRaw % 24) + 24) % 24;
-
-	if (endNormalized === start) {
-		return [toHourString(start)];
-	}
-
-	if (endNormalized === 24 && start < 24) {
-		const hours: string[] = [];
-		for (let hour = start; hour < 24; hour += 1) {
-			hours.push(toHourString(hour));
-		}
-		return hours;
-	}
-
-	if (endNormalized > start) {
-		const hours: string[] = [];
-		for (let hour = start; hour < endNormalized; hour += 1) {
-			hours.push(toHourString(hour));
-		}
-		return hours;
-	}
-
-	const wrappedHours: string[] = [];
-	for (let hour = start; hour < 24; hour += 1) {
-		wrappedHours.push(toHourString(hour));
-	}
-	for (let hour = 0; hour < endNormalized; hour += 1) {
-		wrappedHours.push(toHourString(hour));
-	}
-	return wrappedHours;
-}
-
-function toHourString(value: number): string {
-	const hour = ((value % 24) + 24) % 24;
-	return hour.toString().padStart(2, '0');
-}
-
-function extractMaxValue(value: unknown): number | null {
-	const items = asArray<unknown>(value);
-	let maxValue: number | null = null;
-
-	for (const entry of items) {
-		const record = asRecord(entry);
-		if (!record) {
-			continue;
-		}
-
-		const candidate = toNumber(record.value ?? record.valor ?? record.dato);
-		if (candidate === null) {
-			continue;
-		}
-
-		maxValue = maxValue === null ? candidate : Math.max(maxValue, candidate);
-	}
-
-	return maxValue;
-}
-
-function extractDescription(value: unknown): string | null {
-	const entries = asArray<unknown>(value);
-	for (const entry of entries) {
-		const record = asRecord(entry);
-		if (!record) {
-			continue;
-		}
-
-		const description = getString(record.descripcion) ?? getString(record.value);
-		if (description) {
-			return description;
-		}
-	}
-
-	return null;
-}
-
-function inferCondition(
-	description: string | null,
-	precipitationProbabilityPercent: number | null
-): WeatherCondition {
-	const text = normalizeSearchValue(description ?? '');
-
-	if (text.includes('torment')) {
-		return 'storm';
-	}
-	if (text.includes('nieve') || text.includes('granizo')) {
-		return 'snow';
-	}
-	if (
-		text.includes('lluv') ||
-		text.includes('chubasc') ||
-		text.includes('precipit') ||
-		(precipitationProbabilityPercent !== null && precipitationProbabilityPercent >= 60)
-	) {
-		return 'rain';
-	}
-	if (text.includes('niebla') || text.includes('bruma') || text.includes('calima')) {
-		return 'fog';
-	}
-	if (text.includes('despej') || text.includes('solead')) {
-		return 'clear';
-	}
-	if (text.includes('nub') || text.includes('cubierto')) {
-		return 'cloudy';
-	}
-
-	return 'unknown';
-}
-
-function buildLandscapeQueries(name: string, province: string | null): string[] {
-	const base = name.trim();
-	const provinceText = province?.trim();
-	const queries = [
-		`city landscape ${base}`,
-		`${base} city landscape`,
-		`${base} city skyline`,
-		`${base} old town`,
-		`${base} urban architecture`,
-		`${base} spain city landscape`,
-		provinceText ? `${base} ${provinceText} city landscape` : null
-	].filter((item): item is string => Boolean(item));
-
-	return [...new Set(queries.map((item) => item.replace(/\s+/g, ' ').trim()))];
-}
-
-interface FlickrPublicFeedItem {
-	title?: string;
-	link?: string;
-	author?: string;
-	tags?: string;
-	media?: {
-		m?: string;
-	};
-}
-
-interface FlickrPublicFeedResponse {
-	items?: FlickrPublicFeedItem[];
-}
-
-async function fetchFlickrLandscapeImage(query: string): Promise<WeatherImage | null> {
-	const tags = query
-		.toLowerCase()
-		.split(/\s+/)
-		.map((word) => word.trim())
-		.filter((word) => word.length >= 2)
-		.slice(0, 8)
-		.join(',');
-
-	if (!tags) {
-		return null;
-	}
-
-	const url = `https://www.flickr.com/services/feeds/photos_public.gne?format=json&nojsoncallback=1&lang=en-us&tagmode=all&tags=${encodeURIComponent(tags)}`;
-
-	try {
-		const response = await fetch(url, {
-			method: 'GET',
-			headers: {
-				accept: 'application/json'
-			},
-			signal: AbortSignal.timeout(6_000)
-		});
-
-		if (!response.ok) {
-			return null;
-		}
-
-		const body = (await response.json()) as FlickrPublicFeedResponse;
-		const items = asArray<FlickrPublicFeedItem>(body.items);
-
-		for (const item of items) {
-			const imageUrl = getString(item.media?.m);
-			if (!imageUrl) {
-				continue;
-			}
-
-			const title = getString(item.title);
-			const tagsText = getString(item.tags);
-			if (looksLikeNonLandscapeImage(title, tagsText, imageUrl)) {
-				continue;
-			}
-
-			const authorName = extractFlickrAuthorName(getString(item.author));
-			const highResUrl = imageUrl.replace(/_m\.(jpg|jpeg|png)$/i, '_z.$1');
-			const attributionText = [title, authorName, 'Flickr'].filter(Boolean).join(' · ');
-
-			return {
-				url: highResUrl,
-				attributionText: attributionText || 'Flickr',
-				attributionUrl: getString(item.link)
-			};
-		}
-	} catch {
-		return null;
-	}
-
-	return null;
-}
-
-function looksLikeNonLandscapeImage(
-	title: string | null,
-	tags: string | null,
-	imageUrl: string
-): boolean {
-	const haystack = normalizeSearchValue(`${title ?? ''} ${tags ?? ''} ${imageUrl}`);
-	const blockedTerms = [
-		'logo',
-		'escudo',
-		'coat of arms',
-		'emblem',
-		'flag',
-		'bandera',
-		'seal',
-		'shield',
-		'icon',
-		'mapa',
-		'map',
-		'vector',
-		'illustration',
-		'clipart'
-	];
-
-	return blockedTerms.some((term) => haystack.includes(normalizeSearchValue(term)));
-}
-
-function extractFlickrAuthorName(raw: string | null): string | null {
-	if (!raw) {
-		return null;
-	}
-
-	const match = raw.match(/"([^"]+)"/);
-	if (match?.[1]) {
-		return match[1];
-	}
-
-	return raw.replace(/nobody@flickr\.com\s*/i, '').trim() || null;
-}
-
-function buildWikipediaTitleCandidates(name: string, province: string | null): string[] {
-	const candidates = [name, `${name} (Spain)`];
-	if (province) {
-		candidates.push(`${name}, ${province}`);
-	}
-
-	return [...new Set(candidates)];
-}
-
-interface WikipediaSummaryResponse {
-	title?: string;
-	thumbnail?: {
-		source?: string;
-	};
-	originalimage?: {
-		source?: string;
-	};
-	content_urls?: {
-		desktop?: {
-			page?: string;
-		};
-	};
-}
-
-async function fetchWikipediaImage(
-	language: string,
-	title: string
-): Promise<WeatherImage | null> {
-	const url = `https://${language}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`;
-
-	try {
-		const response = await fetch(url, {
-			method: 'GET',
-			headers: {
-				accept: 'application/json'
-			},
-			signal: AbortSignal.timeout(6_000)
-		});
-
-		if (!response.ok) {
-			return null;
-		}
-
-		const body = (await response.json()) as WikipediaSummaryResponse;
-		const imageUrl = body.originalimage?.source ?? body.thumbnail?.source;
-		if (!imageUrl) {
-			return null;
-		}
-
-		return {
-			url: imageUrl,
-			attributionText: body.title ? `${body.title} · Wikipedia` : 'Wikipedia',
-			attributionUrl: body.content_urls?.desktop?.page ?? null
-		};
-	} catch {
-		return null;
-	}
-}
-

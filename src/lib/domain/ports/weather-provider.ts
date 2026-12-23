@@ -1,33 +1,12 @@
-import type { Municipality, ProvinceMunicipalities } from '$lib/domain/municipality';
+import type { Municipality } from '$lib/domain/municipality';
 import type { WeatherReport } from '$lib/domain/weather';
-
-export type MunicipalityResolution =
-	| {
-			kind: 'resolved';
-			municipality: Municipality;
-	  }
-	| {
-			kind: 'ambiguous';
-			candidates: Municipality[];
-	  }
-	| {
-			kind: 'not_found';
-			query: string;
-			suggestions: Municipality[];
-			provinceSuggestions: ProvinceMunicipalities[];
-	  };
-
-export interface ResolveMunicipalityInput {
-	query: string;
-	code?: string | null;
-	province?: string | null;
-}
 
 export interface WeatherProvider {
 	readonly id: string;
-	resolveMunicipality(input: ResolveMunicipalityInput): Promise<MunicipalityResolution>;
-	getWeatherByMunicipalityCode(code: string): Promise<WeatherReport>;
-	listProvinces(): Promise<string[]>;
+	/** Listado completo de municipios. Rechaza si el origen no responde y no hay copia en caché. */
 	listMunicipalities(): Promise<Municipality[]>;
-	listMunicipalitiesByProvince(province: string): Promise<Municipality[]>;
+	/** Predicción de un municipio. Rechaza si no hay datos ni frescos ni caducados. */
+	getWeather(code: string): Promise<WeatherReport>;
+	/** Predicción en caché, sin esperar ni disparar ninguna petición. */
+	peekWeather(code: string): WeatherReport | null;
 }

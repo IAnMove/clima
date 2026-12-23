@@ -1,45 +1,64 @@
 import { json } from '@sveltejs/kit';
-import type { RequestHandler } from './$types';
+import { getDirectory } from '$lib/application/get-directory';
+import { PROVINCES } from '$lib/geo/territory';
 import { getWeatherProvider } from '$lib/infrastructure/weather/provider-factory';
+import { CACHE } from '$lib/server/cache-control';
 import { normalizeSearchValue } from '$lib/utils/text';
+import type { RequestHandler } from './$types';
 
-const CACHE_CONTROL = 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400';
+const SEARCH_LIMIT = 10;
 
+/**
+ * - sin parámetros: lista de provincias
+ * - `?q=`: los municipios que mejor encajan en toda España (autocompletado)
+ * - `?province=` y, si se quiere, `q=`: municipios de una provincia
+ */
 export const GET: RequestHandler = async ({ url }) => {
-	try {
-		const provider = getWeatherProvider();
-		const province = url.searchParams.get('province')?.trim() ?? '';
-		const query = normalizeSearchValue(url.searchParams.get('q') ?? '');
+	const province = (url.searchParams.get('province') ?? '').trim();
+	const query = normalizeSearchValue((url.searchParams.get('q') ?? '').slice(0, 80));
 
-		if (!province) {
-			const provinces = await provider.listProvinces();
-			return json(
-				{ status: 'ok', provinces },
-				{ status: 200, headers: { 'cache-control': CACHE_CONTROL } }
-			);
-		}
+	if (!province && !query) {
+		return json(
+			{ status: 'ok', provinces: PROVINCES.map((item) => item.name) },
+			{ headers: { 'cache-control': CACHE.directory } }
+		);
+	}
 
-		let municipalities = await provider.listMunicipalitiesByProvince(province);
-		if (query) {
-			municipalities = municipalities.filter((item) =>
-				normalizeSearchValue(item.name).includes(query)
-			);
-		}
+	const directory = await getDirectory(getWeatherProvider());
+	const headers = { 'cache-control': directory.complete ? CACHE.directory : CACHE.degraded };
 
+	if (!province) {
 		return json(
 			{
 				status: 'ok',
-				province,
-				total: municipalities.length,
-				municipalities
+				complete: directory.complete,
+				municipalities: directory
+					.search(query, SEARCH_LIMIT)
+					.map((item) => directory.linkOf(item))
 			},
-			{ status: 200, headers: { 'cache-control': CACHE_CONTROL } }
-		);
-	} catch (error) {
-		console.error('Error listando municipios', error);
-		return json(
-			{ status: 'error', message: 'No se pudo obtener el listado de municipios.' },
-			{ status: 500, headers: { 'cache-control': 'no-store' } }
+			{ headers }
 		);
 	}
+
+	const provinceQuery = normalizeSearchValue(province);
+	const municipalities = PROVINCES.filter((item) =>
+		[item.name, ...item.aliases].some((name) => normalizeSearchValue(name).includes(provinceQuery))
+	)
+		.flatMap((item) =>
+			query
+				? directory.search(query, directory.size, item.code)
+				: directory.listProvince(item.code)
+		)
+		.map((item) => ({ ...item, path: directory.pathOf(item) }));
+
+	return json(
+		{
+			status: 'ok',
+			province,
+			complete: directory.complete,
+			total: municipalities.length,
+			municipalities
+		},
+		{ headers }
+	);
 };
